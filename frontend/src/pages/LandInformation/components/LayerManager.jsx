@@ -6,6 +6,7 @@ import {
   Layers3,
   X,
 } from 'lucide-react';
+import AdministrativeBoundaryList from './AdministrativeBoundaries/AdministrativeBoundaryList';
 
 const DEFAULT_COLORS = ['#d99a00', '#2865b0', '#131313', '#23a65b', '#758b00', '#a8600d'];
 
@@ -87,6 +88,10 @@ export default function LayerManager({
   activeTool,
   onClose,
   onLayerChange,
+  verificationStatus,
+  onVerificationStatusChange,
+  selectedNamesByLayer,
+  onOpenAttributes,
 }) {
   const [expanded, setExpanded] = useState(true);
 
@@ -129,42 +134,58 @@ export default function LayerManager({
         </button>
       </div>
 
-      <div className="mx-4 my-3 rounded-lg border border-emerald-800 bg-[#031f19] p-3.5">
-        <p className="text-xs leading-5 text-emerald-50/90">
-          Select a district above to zoom to its boundary. Toggle layers and adjust opacity below.
-        </p>
-      </div>
-
-      <section className="mx-4 mb-4 min-h-0 overflow-hidden rounded-lg border border-emerald-800">
-        <button
-          type="button"
-          className="flex min-h-[46px] w-full items-center justify-between bg-[#07382c] px-3.5 text-left text-sm font-bold"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(value => !value)}
-        >
-          <span>Administrative Boundaries</span>
-          {expanded ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
-        </button>
-
-        {expanded && (
-          <div className="max-h-[min(52vh,520px)] overflow-y-auto">
-            {loading ? (
-              <p className="px-4 py-5 text-sm text-emerald-100/70">Loading map layers...</p>
-            ) : layerList.length ? (
-              layerList.map((layer, index) => (
-                <LayerRow
-                  key={layer.id}
-                  layer={layer}
-                  index={index}
-                  onChange={onLayerChange}
-                />
-              ))
-            ) : (
-              <p className="px-4 py-5 text-sm text-emerald-100/70">No map layers available.</p>
-            )}
+      {activeTool === 'layers' || activeTool === 'boundaries' ? (
+        <AdministrativeBoundaryList
+          layers={layers}
+          loading={loading}
+          expanded={expanded}
+          onToggleExpanded={() => setExpanded(value => !value)}
+          verificationStatus={verificationStatus}
+          onVerificationStatusChange={onVerificationStatusChange}
+          selectedNamesByLayer={selectedNamesByLayer}
+          onLayerChange={onLayerChange}
+          onOpenAttributes={onOpenAttributes}
+        />
+      ) : (
+        <>
+          <div className="mx-4 my-3 rounded-lg border border-emerald-800 bg-[#031f19] p-3.5">
+            <p className="text-xs leading-5 text-emerald-50/90">
+              Toggle map layers and adjust their opacity below.
+            </p>
           </div>
-        )}
-      </section>
+
+          <section className="mx-4 mb-4 min-h-0 overflow-hidden rounded-lg border border-emerald-800">
+            <button
+              type="button"
+              className="flex min-h-[46px] w-full items-center justify-between bg-[#07382c] px-3.5 text-left text-sm font-bold"
+              aria-expanded={expanded}
+              onClick={() => setExpanded(value => !value)}
+            >
+              <span>{heading}</span>
+              {expanded ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+            </button>
+
+            {expanded && (
+              <div className="max-h-[min(52vh,520px)] overflow-y-auto">
+                {loading ? (
+                  <p className="px-4 py-5 text-sm text-emerald-100/70">Loading map layers...</p>
+                ) : layerList.length ? (
+                  layerList.map((layer, index) => (
+                    <LayerRow
+                      key={layer.id}
+                      layer={layer}
+                      index={index}
+                      onChange={onLayerChange}
+                    />
+                  ))
+                ) : (
+                  <p className="px-4 py-5 text-sm text-emerald-100/70">No map layers available.</p>
+                )}
+              </div>
+            )}
+          </section>
+        </>
+      )}
     </aside>
   );
 }

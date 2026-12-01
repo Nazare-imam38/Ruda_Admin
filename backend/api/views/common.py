@@ -82,6 +82,7 @@ def apply_settings(layer, data):
         "group",
         "project_id",
         "relationship",
+        "land_information",
         "is_visible",
         "show_labels",
         "show_popup",
@@ -178,7 +179,98 @@ def apply_settings(layer, data):
                 }
 
             layer.relationship = relationship
+    if "land_information" in data:
+        config = data["land_information"]
 
+        if not isinstance(config, dict):
+            raise ImportValidationError(
+                "Land Information settings must be a JSON object."
+            )
+
+        allowed_fields = {
+            "enabled",
+            "display_name",
+            "name_field",
+            "show_filter",
+            "show_boundary",
+            "filter_order",
+            "show_in_administrative_boundary",
+            "boundary_color",
+            "verification_field",
+            "verified_value",
+            "unverified_value",
+        }
+
+        if set(config) - allowed_fields:
+            raise ImportValidationError(
+                "Land Information settings contain unsupported properties."
+            )
+
+        for field in (
+            "enabled",
+            "show_filter",
+            "show_boundary",
+            "show_in_administrative_boundary",
+        ):
+            if field in config and not isinstance(config[field], bool):
+                raise ImportValidationError(
+                    f"{field} must be true or false."
+                )
+
+        if "display_name" in config:
+            value = config["display_name"]
+
+            if not isinstance(value, str) or not value.strip():
+                raise ImportValidationError(
+                    "Display name cannot be empty."
+                )
+
+        if "name_field" in config:
+            value = config["name_field"]
+
+            if value and value not in layer.field_names:
+                raise ImportValidationError(
+                    "Name field does not exist in this layer."
+                )
+
+        if "boundary_color" in config:
+            value = config["boundary_color"]
+
+            if not isinstance(value, str) or not re.fullmatch(
+                r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})",
+                value,
+            ):
+                raise ImportValidationError(
+                    "Boundary color must be a valid hexadecimal color."
+                )
+
+        if "verification_field" in config:
+            value = config["verification_field"]
+
+            if value and value not in layer.field_names:
+                raise ImportValidationError(
+                    "Verification field does not exist in this layer."
+                )
+
+        for field in ("verified_value", "unverified_value"):
+            if field in config and not isinstance(config[field], str):
+                raise ImportValidationError(
+                    f"{field} must be a string."
+                )
+
+        if "filter_order" in config:
+            value = config["filter_order"]
+
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value < 1
+            ):
+                raise ImportValidationError(
+                    "Filter order must be a positive integer."
+                )
+
+        layer.land_information = config
     if extra:
         raise ImportValidationError(
             "Unsupported setting(s): " + ", ".join(sorted(extra))

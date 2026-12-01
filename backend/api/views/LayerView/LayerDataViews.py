@@ -127,9 +127,9 @@ class AttributesView(APIView):
         except ValueError:
             return error("Page and page_size must be integers.")
 
-        if page < 1 or not 1 <= page_size <= 100:
+        if page < 1 or not 1 <= page_size <= 200:
             return error(
-                "Page must be positive and page_size must be 1-100."
+                "Page must be positive and page_size must be 1-200."
             )
 
         fields = [

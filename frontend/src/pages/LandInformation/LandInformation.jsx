@@ -1,12 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
-  Blocks,
-  Building2,
   CheckCircle2,
-  Grid2X2,
-  MapPin,
-  Ruler,
 } from 'lucide-react';
 import { api } from '../../api';
 import MapPanel from '../../components/MapPanel';
@@ -14,16 +9,18 @@ import LandFilters from './components/LandFilters';
 import LandSubHeader from './components/LandSubHeader';
 import LayerManager from './components/LayerManager';
 import LeftToolbar from './components/LeftToolbar';
+import BoundaryAttributeTable from './components/AdministrativeBoundaries/BoundaryAttributeTable';
 
 const LAND_MAP_CENTER = [69.3, 31.2];
+const boundaryDataCache = new Map();
 
-function findDistrictFeature(geojson, districtName) {
-  const expectedName = districtName.trim().toLowerCase();
+function findNamedFeature(geojson, name, kind) {
+  const expectedName = name.trim().toLowerCase();
   return geojson?.features?.find(feature => {
     const properties = feature.properties || {};
     const entries = Object.entries(properties);
     const nameFields = entries.filter(([key]) =>
-      /name|district/i.test(key)
+      new RegExp(`name|${kind}`, 'i').test(key)
     );
 
     const matchesName = ([, value]) =>
@@ -76,21 +73,73 @@ function parseLayerBounds(bbox) {
     : [60, 23, 78, 38];
 }
 
+function loadBoundaryData(layer) {
+  const bbox = parseLayerBounds(layer.bbox).join(',');
+  const cacheKey = `${layer.id}:${layer.version ?? ''}:${layer.updated_at ?? ''}:${bbox}`;
+  const cached = boundaryDataCache.get(cacheKey);
+  if (cached) return cached;
+
+  const request = api.geojson(layer.id, bbox);
+  boundaryDataCache.set(cacheKey, request);
+  request.catch(() => {
+    if (boundaryDataCache.get(cacheKey) === request) {
+      boundaryDataCache.delete(cacheKey);
+    }
+  });
+  return request;
+}
+
 export default function LandInformation() {
   const [layers, setLayers] = useState([]);
   const [selectedDistricts, setSelectedDistricts] = useState([]);
+  const [selectedTehsils, setSelectedTehsils] = useState([]);
+  const [boundaryReady, setBoundaryReady] = useState({
+    district: false,
+    tehsil: false,
+  });
   const [zoomTarget, setZoomTarget] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [activeTool, setActiveTool] = useState('layers');
   const [layerManagerOpen, setLayerManagerOpen] = useState(false);
+  const [verificationStatus, setVerificationStatus] = useState('verified');
+  const [attributeLayerId, setAttributeLayerId] = useState(null);
   const originalDistrictLayer = useRef(null);
+  const originalTehsilLayer = useRef(null);
+  const districtZoomTarget = useRef(null);
 
   useEffect(() => {
+    let active = true;
+
+    function prepareBoundary(layer, kind) {
+      if (!layer) {
+        setBoundaryReady(current => ({ ...current, [kind]: true }));
+        return;
+      }
+
+      loadBoundaryData(layer)
+        .then(() => {
+          if (active) {
+            setBoundaryReady(current => ({ ...current, [kind]: true }));
+          }
+        })
+        .catch(err => {
+          if (active) {
+            setBoundaryReady(current => ({ ...current, [kind]: true }));
+            setError(`Could not prepare ${layer.name} boundary: ${err.message}`);
+          }
+        });
+    }
+
     api.layers()
       .then(list => {
+        if (!active) return;
+
         const districtLayer = list.find(item =>
           item.name.toLowerCase().includes('district')
+        );
+        const tehsilLayer = list.find(item =>
+          item.name.toLowerCase().includes('tehsil')
         );
         if (districtLayer) {
           originalDistrictLayer.current = {
@@ -100,10 +149,28 @@ export default function LandInformation() {
             preview_geojson: districtLayer.preview_geojson,
           };
         }
+        if (tehsilLayer) {
+          originalTehsilLayer.current = {
+            id: tehsilLayer.id,
+            is_visible: tehsilLayer.is_visible,
+            style: tehsilLayer.style,
+            preview_geojson: tehsilLayer.preview_geojson,
+          };
+        }
         setLayers(list);
+        prepareBoundary(districtLayer, 'district');
+        prepareBoundary(tehsilLayer, 'tehsil');
       })
-      .catch(err => setError(err.message))
-      .finally(() => setLoading(false));
+      .catch(err => {
+        if (active) setError(err.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -114,6 +181,7 @@ export default function LandInformation() {
     );
 
     if (!selectedDistricts.length) {
+      districtZoomTarget.current = null;
       if (districtLayer && originalDistrictLayer.current) {
         const original = originalDistrictLayer.current;
         setLayers(current =>
@@ -139,24 +207,19 @@ export default function LandInformation() {
       return undefined;
     }
 
-    const controller = new AbortController();
+    let active = true;
 
     async function zoomToDistrict() {
       try {
         setError('');
-        const [west, south, east, north] = parseLayerBounds(districtLayer.bbox);
-        const geojson = await api.geojson(
-          districtLayer.id,
-          [west, south, east, north].join(','),
-          controller.signal
-        );
+        const geojson = await loadBoundaryData(districtLayer);
 
-        if (controller.signal.aborted) return;
+        if (!active) return;
 
         const features = selectedDistricts
           .map(name => ({
             name,
-            feature: findDistrictFeature(geojson, name),
+            feature: findNamedFeature(geojson, name, 'district'),
           }));
         const missing = features.filter(item => !item.feature).map(item => item.name);
         if (missing.length) {
@@ -199,23 +262,175 @@ export default function LandInformation() {
               : item
           )
         );
-        setZoomTarget({ bbox, padding: 28, maxZoom: 15, token: Date.now() });
+        const target = {
+          bbox,
+          padding: 28,
+          maxZoom: 15,
+          duration: 200,
+          token: Date.now(),
+        };
+        districtZoomTarget.current = target;
+        setZoomTarget(target);
       } catch (err) {
-        if (err.name !== 'AbortError') setError(err.message);
+        if (active) setError(err.message);
       }
     }
 
     zoomToDistrict();
-    return () => controller.abort();
+    return () => {
+      active = false;
+    };
   }, [selectedDistricts, layers.length]);
+
+  useEffect(() => {
+    if (!layers.length) return undefined;
+
+    const tehsilLayer = layers.find(item =>
+      item.name.toLowerCase().includes('tehsil')
+    );
+    if (!selectedTehsils.length) {
+      if (tehsilLayer && originalTehsilLayer.current) {
+        const original = originalTehsilLayer.current;
+        setLayers(current =>
+          current.map(item =>
+            item.id === original.id
+              ? {
+                  ...item,
+                  is_visible: original.is_visible,
+                  style: original.style,
+                  preview_geojson: original.preview_geojson,
+                }
+              : item
+          )
+        );
+      }
+      setZoomTarget(selectedDistricts.length ? districtZoomTarget.current : null);
+      return undefined;
+    }
+
+    if (!tehsilLayer) {
+      setError('Tehsil GIS layer was not found.');
+      return undefined;
+    }
+
+    let active = true;
+
+    async function showSelectedTehsils() {
+      try {
+        setError('');
+        const geojson = await loadBoundaryData(tehsilLayer);
+
+        if (!active) return;
+
+        const results = selectedTehsils.map(name => ({
+          name,
+          feature: findNamedFeature(geojson, name, 'tehsil'),
+        }));
+        const missing = results
+          .filter(item => !item.feature)
+          .map(item => item.name);
+        if (missing.length) {
+          setError(`Could not find ${missing.join(', ')} in the Tehsil GIS boundary data.`);
+          return;
+        }
+
+        const matchedFeatures = results.map(item => item.feature);
+        const featureBounds = matchedFeatures
+          .map(calculateBounds)
+          .filter(Boolean);
+        if (!featureBounds.length) {
+          setError('Could not calculate the selected tehsil boundary.');
+          return;
+        }
+
+        const bbox = [
+          Math.min(...featureBounds.map(bound => bound[0])),
+          Math.min(...featureBounds.map(bound => bound[1])),
+          Math.max(...featureBounds.map(bound => bound[2])),
+          Math.max(...featureBounds.map(bound => bound[3])),
+        ];
+        const original = originalTehsilLayer.current;
+
+        setLayers(current =>
+          current.map(item =>
+            item.id === tehsilLayer.id
+              ? {
+                  ...item,
+                  is_visible: true,
+                  style: {
+                    ...original?.style,
+                    color: '#087f68',
+                    fill_opacity: 0.06,
+                    line_width: 3,
+                    layer_opacity: 1,
+                  },
+                  preview_geojson: {
+                    type: 'FeatureCollection',
+                    features: matchedFeatures,
+                  },
+                }
+              : item
+          )
+        );
+        setZoomTarget({
+          bbox,
+          padding: 28,
+          maxZoom: 15,
+          duration: 200,
+          token: Date.now(),
+        });
+      } catch (err) {
+        if (active) setError(err.message);
+      }
+    }
+
+    showSelectedTehsils();
+    return () => {
+      active = false;
+    };
+  }, [selectedTehsils, layers.length]);
+
+  function updateDistrictSelection(districts) {
+    setSelectedDistricts(districts);
+    setSelectedTehsils([]);
+  }
 
   function updateLayer(layerId, updates) {
     setLayers(current =>
       current.map(layer =>
-        layer.id === layerId ? { ...layer, ...updates } : layer
+        layer.id === layerId
+          ? {
+              ...layer,
+              ...updates,
+              ...(updates.style
+                ? { style: { ...layer.style, ...updates.style } }
+                : {}),
+              ...(updates.land_information
+                ? {
+                    land_information: {
+                      ...layer.land_information,
+                      ...updates.land_information,
+                    },
+                  }
+                : {}),
+            }
+          : layer
       )
     );
   }
+
+  function openLayerAttributes(layerId) {
+    setAttributeLayerId(layerId);
+    updateLayer(layerId, { is_visible: true });
+  }
+
+  const districtLayer = layers.find(layer => /district/i.test(layer.name));
+  const tehsilLayer = layers.find(layer => /tehsil/i.test(layer.name));
+  const selectedNamesByLayer = {
+    ...(districtLayer ? { [districtLayer.id]: selectedDistricts } : {}),
+    ...(tehsilLayer ? { [tehsilLayer.id]: selectedTehsils } : {}),
+  };
+  const attributeLayer = layers.find(layer => layer.id === attributeLayerId);
 
   return (
     <div className="flex h-dvh min-h-0 w-full flex-col overflow-hidden bg-[#e6ece7] text-slate-100">
@@ -231,6 +446,7 @@ export default function LandInformation() {
             showEmptyNotice={false}
             showStatusBanner={false}
             showLandControls
+            verificationStatus={verificationStatus}
             initialCenter={LAND_MAP_CENTER}
             initialZoom={5.5}
           />
@@ -239,7 +455,10 @@ export default function LandInformation() {
             <LandFilters
               layers={layers}
               selectedDistricts={selectedDistricts}
-              onSelectionChange={setSelectedDistricts}
+              districtBoundaryReady={boundaryReady.district}
+              tehsilBoundaryReady={boundaryReady.tehsil}
+              onSelectionChange={updateDistrictSelection}
+              onTehsilSelectionChange={setSelectedTehsils}
             />
           </div>
 
@@ -258,6 +477,17 @@ export default function LandInformation() {
               activeTool={activeTool}
               onClose={() => setLayerManagerOpen(false)}
               onLayerChange={updateLayer}
+              verificationStatus={verificationStatus}
+              onVerificationStatusChange={setVerificationStatus}
+              selectedNamesByLayer={selectedNamesByLayer}
+              onOpenAttributes={openLayerAttributes}
+            />
+          )}
+
+          {attributeLayer && (
+            <BoundaryAttributeTable
+              layer={attributeLayer}
+              onClose={() => setAttributeLayerId(null)}
             />
           )}
 
@@ -277,34 +507,7 @@ export default function LandInformation() {
             </div>
           )}
 
-          <div className="absolute bottom-2 left-[320px] right-4 z-20 grid grid-cols-6 gap-2 max-lg:bottom-[58px] max-lg:left-3 max-lg:right-3 max-lg:grid-cols-3 max-sm:grid-cols-2 max-[600px]:hidden">
-            {[
-              { label: 'Districts', singular: 'District', Icon: MapPin },
-              { label: 'Tehsils', singular: 'Tehsil', Icon: Grid2X2 },
-              { label: 'Mauzas', singular: 'Mauza', Icon: Building2 },
-              { label: 'Khasras', singular: 'Khasra', Icon: Blocks },
-              { label: 'Squares', singular: 'Square', Icon: Blocks },
-              { label: 'Acres', singular: 'Acre', Icon: Ruler },
-            ].map(({ label, singular, Icon }, index) => {
-              const layer = layers.find(item => new RegExp(singular, 'i').test(item.name));
-              const value = index === 0 && selectedDistricts.length
-                ? selectedDistricts.length
-                : layer?.feature_count?.toLocaleString() || '—';
-              const colors = ['bg-emerald-600', 'bg-cyan-700', 'bg-amber-600', 'bg-violet-700', 'bg-rose-700', 'bg-teal-700'];
-              return (
-                <div key={label} className="min-w-0 rounded-lg border border-emerald-800 bg-[#062d24]/95 px-3 py-2.5 shadow-lg">
-                  <p className="truncate text-[10px] font-semibold uppercase tracking-[0.12em] text-emerald-100/70">{label}</p>
-                  <p className="mt-1 flex items-center justify-between text-sm font-bold text-white">
-                    {value}
-                    <span className={`ml-2 grid h-7 w-7 shrink-0 place-items-center rounded ${colors[index]}`}>
-                      <Icon size={15} />
-                    </span>
-                  </p>
-                </div>
-              );
-            })}
-          </div>
-
+       
           <div className="absolute bottom-2 left-3 z-30 flex h-11 items-center gap-2 rounded-lg border border-emerald-800 bg-[#062d24]/95 px-3 text-xs font-semibold text-white shadow-lg max-sm:bottom-2 max-sm:left-2">
             <span className="text-lime-300">☷</span>
             <span className="whitespace-nowrap">Select Multiple Khasra:</span>

@@ -89,7 +89,7 @@ export default function App() {
           <button
               className={activePage === 'land' ? 'active' : ''}
              onClick={() => {
-              window.location.href = '/land-information';
+              window.open('/land-information', '_blank', 'noopener,noreferrer');
             }}
             >
               <Map size={17} /> Land Information
@@ -136,7 +136,13 @@ export default function App() {
         <header className="topbar"><div className="topbar-title"><span>PROJECT / TEST ENVIRONMENT</span><h1>Dynamic GIS Layer Manager</h1></div><div className="topbar-actions"><span className="topbar-chip"><CheckCircle2 size={14}/> Independent of RUDA</span><button className="button topbar-upload" onClick={() => setActiveTab('upload')}><UploadCloud size={16}/> Upload dataset</button></div></header>
         <div className="workspace">
           <div className="map-workspace"><MapPanel layers={mapLayers} selectedLayer={selectedLayer} onOpenAttributes={() => setTableOpen(true)} zoomTarget={zoomTarget}/>
-            {tableOpen && selectedLayer && <AttributeTable layer={selectedLayer} onClose={() => setTableOpen(false)}/>} 
+            {tableOpen && selectedLayer && (
+              <AttributeTable
+                layer={selectedLayer}
+                layers={layers}
+                onClose={() => setTableOpen(false)}
+              />
+            )}
           </div>
           {settingsOpen && selectedLayer && <LayerSettings
   layer={selectedLayer}

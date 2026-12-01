@@ -314,8 +314,8 @@ class AttributesView(APIView):
             page_size = int(request.query_params.get('page_size', '25'))
         except ValueError:
             return error('Page and page_size must be integers.')
-        if page < 1 or not 1 <= page_size <= 100:
-            return error('Page must be positive and page_size must be 1-100.')
+        if page < 1 or not 1 <= page_size <= 200:
+            return error('Page must be positive and page_size must be 1-200.')
         fields = [field for field in layer.attribute_fields if field in layer.field_names]
         if not layer.show_attributes:
             return Response({'fields': [], 'rows': [], 'count': layer.feature_count,

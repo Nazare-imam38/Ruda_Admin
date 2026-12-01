@@ -1,30 +1,73 @@
+
 import { useEffect, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { api } from '../../../api';
 
 const viewOptions = ['District', 'Tehsil', 'Mauza'];
+const layerDataCache = new Map();
+const FILTER_PAGE_SIZE = 200;
 
 function nameField(fields = [], kind) {
   const normalizedKind = kind.toLowerCase();
-  return fields.find(field => field.trim().toLowerCase() === 'name')
-    || fields.find(field => field.trim().toLowerCase() === normalizedKind)
-    || fields.find(field => field.toLowerCase().includes(normalizedKind))
-    || fields.find(field => /name/i.test(field));
+
+  return (
+    fields.find(field => field.trim().toLowerCase() === 'name') ||
+    fields.find(field => field.trim().toLowerCase() === normalizedKind) ||
+    fields.find(field => field.toLowerCase().includes(normalizedKind)) ||
+    fields.find(field => /name/i.test(field))
+  );
+}
+
+function normalize(value) {
+  return String(value ?? '').trim().toLowerCase();
+}
+
+function loadLayerData(layer) {
+  const cacheKey = `${layer.id}:${layer.version ?? ''}:${layer.updated_at ?? ''}`;
+  const cached = layerDataCache.get(cacheKey);
+  if (cached) return cached;
+
+  const request = (async () => {
+    const firstPage = await api.attributes(layer.id, 1, FILTER_PAGE_SIZE);
+    const rows = [...(firstPage.rows || [])];
+
+    for (let startPage = 2; startPage <= (firstPage.total_pages || 1); startPage += 4) {
+      const pageNumbers = Array.from(
+        { length: Math.min(4, firstPage.total_pages - startPage + 1) },
+        (_, index) => startPage + index
+      );
+      const pages = await Promise.all(
+        pageNumbers.map(page =>
+          api.attributes(layer.id, page, FILTER_PAGE_SIZE)
+        )
+      );
+      pages.forEach(page => rows.push(...(page.rows || [])));
+    }
+
+    return {
+      fields: firstPage.fields || [],
+      rows,
+    };
+  })();
+
+  layerDataCache.set(cacheKey, request);
+  request.catch(() => {
+    if (layerDataCache.get(cacheKey) === request) {
+      layerDataCache.delete(cacheKey);
+    }
+  });
+  return request;
 }
 
 async function loadLayerNames(layer, kind) {
-  const firstPage = await api.attributes(layer.id, 1, 100);
-  const field = nameField(firstPage.fields, kind);
+  const data = await loadLayerData(layer);
+  const field = nameField(data.fields, kind);
+
   if (!field) throw new Error(`${kind} name field was not found.`);
 
-  const rows = [...(firstPage.rows || [])];
-  for (let page = 2; page <= firstPage.total_pages; page += 1) {
-    const result = await api.attributes(layer.id, page, 100);
-    rows.push(...(result.rows || []));
-  }
-
   return [...new Set(
-    rows.map(row => row[field])
+    data.rows
+      .map(row => row[field])
       .filter(value => value != null && String(value).trim())
       .map(value => String(value).trim())
   )].sort((a, b) => a.localeCompare(b));
@@ -68,6 +111,7 @@ function FilterDropdown({
             {loading ? 'Loading...' : selectedLabel}
           </span>
         </span>
+
         <ChevronDown size={14} className="ml-1 shrink-0 text-slate-500" />
       </button>
 
@@ -79,10 +123,13 @@ function FilterDropdown({
           aria-label={`${label} options`}
         >
           {loading ? (
-            <p className="px-2 py-2 text-xs text-slate-500">Loading options...</p>
+            <p className="px-2 py-2 text-xs text-slate-500">
+              Loading options...
+            </p>
           ) : options.length ? (
             options.map(option => {
               const isSelected = selected.includes(option);
+
               return (
                 <button
                   type="button"
@@ -92,11 +139,16 @@ function FilterDropdown({
                   aria-selected={isSelected}
                   onClick={() => onSelect(option, multiple)}
                 >
-                  <span className={`grid h-3.5 w-3.5 shrink-0 place-items-center rounded-[3px] border ${
-                    isSelected ? 'border-emerald-700 bg-emerald-700 text-white' : 'border-slate-400 bg-white'
-                  }`}>
+                  <span
+                    className={`grid h-3.5 w-3.5 shrink-0 place-items-center rounded-[3px] border ${
+                      isSelected
+                        ? 'border-emerald-700 bg-emerald-700 text-white'
+                        : 'border-slate-400 bg-white'
+                    }`}
+                  >
                     {isSelected && <Check size={11} strokeWidth={3} />}
                   </span>
+
                   <span className="truncate">{option}</span>
                 </button>
               );
@@ -115,10 +167,14 @@ function FilterDropdown({
 export default function LandFilters({
   layers,
   selectedDistricts,
+  districtBoundaryReady,
+  tehsilBoundaryReady,
   onSelectionChange,
+  onTehsilSelectionChange,
 }) {
   const [districts, setDistricts] = useState([]);
-  const [loadedOptions, setLoadedOptions] = useState({ tehsil: [], mauza: [] });
+  const [tehsils, setTehsils] = useState([]);
+  const [mauzas, setMauzas] = useState([]);
   const [loadingKey, setLoadingKey] = useState('');
   const [error, setError] = useState('');
   const [openDropdown, setOpenDropdown] = useState('');
@@ -126,22 +182,42 @@ export default function LandFilters({
   const [selectedMauzas, setSelectedMauzas] = useState([]);
   const [viewBy, setViewBy] = useState([]);
 
-  const districtLayer = layers.find(layer => /district/i.test(layer.name));
-  const districtLayerId = districtLayer?.id;
+  const districtLayer = layers.find(layer =>
+    /district/i.test(layer.name)
+  );
 
+  const tehsilLayer = layers.find(layer =>
+    /tehsil/i.test(layer.name)
+  );
+
+  const mauzaLayer = layers.find(layer =>
+    /mauza/i.test(layer.name)
+  );
+
+  const relationship = tehsilLayer?.relationship || {};
+
+  // Load District names from the District attribute table.
   useEffect(() => {
-    if (!districtLayerId) {
+    if (!districtLayer) {
       setDistricts([]);
       return undefined;
     }
 
     let active = true;
+
     async function loadDistricts() {
       try {
         setLoadingKey('district');
         setError('');
-        const layer = layers.find(item => item.id === districtLayerId);
-        const names = await loadLayerNames(layer, 'district');
+
+        if (tehsilLayer) {
+          loadLayerData(tehsilLayer).catch(err => {
+            if (active) setError(err.message);
+          });
+        }
+
+        const names = await loadLayerNames(districtLayer, 'district');
+
         if (active) setDistricts(names);
       } catch (err) {
         if (active) setError(err.message);
@@ -151,30 +227,125 @@ export default function LandFilters({
     }
 
     loadDistricts();
+
     return () => {
       active = false;
     };
-  }, [districtLayerId]);
+  }, [districtLayer?.id, tehsilLayer?.id]);
 
-  async function openFilter(key) {
-    const nextOpen = openDropdown === key ? '' : key;
-    setOpenDropdown(nextOpen);
-    if (!nextOpen || !['tehsil', 'mauza'].includes(key) || loadedOptions[key].length) return;
+  // Load only Tehsils belonging to the selected Districts.
+  useEffect(() => {
+    let active = true;
 
-    const layer = layers.find(item => new RegExp(key, 'i').test(item.name));
-    if (!layer) return;
+    async function loadRelatedTehsils() {
+      setTehsils([]);
+      setSelectedTehsils([]);
 
-    try {
-      setLoadingKey(key);
-      setError('');
-      const options = await loadLayerNames(layer, key);
-      setLoadedOptions(current => ({ ...current, [key]: options }));
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoadingKey('');
+      if (!selectedDistricts.length) {
+        setError('');
+        return;
+      }
+
+      if (!districtLayer || !tehsilLayer) {
+        setError('District or Tehsil layer was not found.');
+        return;
+      }
+
+      const parentLayerId = relationship.parent_layer_id;
+      const parentField = relationship.parent_field;
+      const childField = relationship.child_field;
+
+      if (
+        !parentLayerId ||
+        !parentField ||
+        !childField ||
+        String(parentLayerId) !== String(districtLayer.id)
+      ) {
+        setError(
+          'Please configure the Tehsil relationship with the District layer in Layer Settings.'
+        );
+        return;
+      }
+
+      try {
+        setLoadingKey('tehsil');
+        setError('');
+
+        const [districtData, tehsilData] = await Promise.all([
+          loadLayerData(districtLayer),
+          loadLayerData(tehsilLayer),
+        ]);
+
+        if (!active) return;
+
+        const districtNameField = nameField(
+          districtData.fields,
+          'district'
+        );
+
+        const tehsilNameField = nameField(
+          tehsilData.fields,
+          'tehsil'
+        );
+
+        if (
+          !districtNameField ||
+          !tehsilNameField ||
+          !districtData.fields.includes(parentField) ||
+          !tehsilData.fields.includes(childField)
+        ) {
+          throw new Error(
+            'A required relationship or name field was not found in the attribute tables.'
+          );
+        }
+
+        // Find the IDs of the selected District names.
+        const selectedDistrictIds = new Set(
+          districtData.rows
+            .filter(row =>
+              selectedDistricts.some(
+                name => normalize(name) === normalize(row[districtNameField])
+              )
+            )
+            .map(row => normalize(row[parentField]))
+            .filter(Boolean)
+        );
+
+        // Match Tehsil.DISTRICT_I against District.ID.
+        const matchingTehsils = tehsilData.rows
+          .filter(row =>
+            selectedDistrictIds.has(normalize(row[childField]))
+          )
+          .map(row => row[tehsilNameField])
+          .filter(value => value != null && String(value).trim())
+          .map(value => String(value).trim());
+
+        const uniqueTehsils = [...new Set(matchingTehsils)]
+          .sort((a, b) => a.localeCompare(b));
+
+        if (active) {
+          setTehsils(uniqueTehsils);
+        }
+      } catch (err) {
+        if (active) setError(err.message);
+      } finally {
+        if (active) setLoadingKey('');
+      }
     }
-  }
+
+    loadRelatedTehsils();
+
+    return () => {
+      active = false;
+    };
+  }, [
+    selectedDistricts,
+    districtLayer?.id,
+    tehsilLayer?.id,
+    relationship.parent_layer_id,
+    relationship.parent_field,
+    relationship.child_field,
+  ]);
 
   function toggleOption(option, multiple, selected, setSelected) {
     if (!multiple) {
@@ -182,9 +353,11 @@ export default function LandFilters({
       setOpenDropdown('');
       return;
     }
+
     const updated = selected.includes(option)
       ? selected.filter(value => value !== option)
       : [...selected, option];
+
     setSelected(updated);
   }
 
@@ -192,7 +365,39 @@ export default function LandFilters({
     const updated = selectedDistricts.includes(option)
       ? selectedDistricts.filter(value => value !== option)
       : [...selectedDistricts, option];
+
     onSelectionChange(updated);
+  }
+function updateTehsil(option) {
+  const updated = selectedTehsils.includes(option)
+    ? selectedTehsils.filter(value => value !== option)
+    : [...selectedTehsils, option];
+
+  setSelectedTehsils(updated);
+  onTehsilSelectionChange?.(updated);
+}
+  async function openFilter(key) {
+    const nextOpen = openDropdown === key ? '' : key;
+    setOpenDropdown(nextOpen);
+
+    if (!nextOpen || key !== 'mauza' || mauzas.length) return;
+
+    if (!mauzaLayer) {
+      setError('Mauza layer was not found.');
+      return;
+    }
+
+    try {
+      setLoadingKey('mauza');
+      setError('');
+
+      const options = await loadLayerNames(mauzaLayer, 'mauza');
+      setMauzas(options);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoadingKey('');
+    }
   }
 
   return (
@@ -203,36 +408,51 @@ export default function LandFilters({
         translation="ضلع"
         options={districts}
         selected={selectedDistricts}
-        loading={loadingKey === 'district'}
+        loading={loadingKey === 'district' || !districtBoundaryReady}
+        disabled={!districtBoundaryReady}
         open={openDropdown === 'district'}
         onToggle={() => openFilter('district')}
         onSelect={updateDistrict}
         emptyMessage={error || 'No districts available.'}
       />
+
       <FilterDropdown
         id="land-tehsil"
         label="Tehsil"
         translation="تحصیل"
-        options={loadedOptions.tehsil}
+        options={tehsils}
         selected={selectedTehsils}
-        loading={loadingKey === 'tehsil'}
+        loading={loadingKey === 'tehsil' || !tehsilBoundaryReady}
+        disabled={
+          !selectedDistricts.length ||
+          !tehsilBoundaryReady ||
+          loadingKey === 'tehsil'
+        }
         open={openDropdown === 'tehsil'}
         onToggle={() => openFilter('tehsil')}
-        onSelect={option => toggleOption(option, true, selectedTehsils, setSelectedTehsils)}
-        emptyMessage={error || 'No tehsil layer available.'}
+        onSelect={updateTehsil}
+        emptyMessage={
+          selectedDistricts.length
+            ? error || 'No Tehsils found for this District.'
+            : 'Select a District first.'
+        }
       />
+
       <FilterDropdown
         id="land-mauza"
         label="Mauza"
         translation="موضع"
-        options={loadedOptions.mauza}
+        options={mauzas}
         selected={selectedMauzas}
         loading={loadingKey === 'mauza'}
         open={openDropdown === 'mauza'}
         onToggle={() => openFilter('mauza')}
-        onSelect={option => toggleOption(option, true, selectedMauzas, setSelectedMauzas)}
+        onSelect={option =>
+          toggleOption(option, true, selectedMauzas, setSelectedMauzas)
+        }
         emptyMessage={error || 'No mauza layer available.'}
       />
+
       <FilterDropdown
         id="land-view-by"
         label="View By"
@@ -242,7 +462,9 @@ export default function LandFilters({
         multiple={false}
         open={openDropdown === 'viewBy'}
         onToggle={() => openFilter('viewBy')}
-        onSelect={option => toggleOption(option, false, viewBy, setViewBy)}
+        onSelect={option =>
+          toggleOption(option, false, viewBy, setViewBy)
+        }
       />
     </div>
   );

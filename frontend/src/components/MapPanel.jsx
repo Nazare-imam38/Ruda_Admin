@@ -21,10 +21,37 @@ const DEFAULT_CENTER = [74.32, 31.52];
 const sourceId = (id) => `data-${id}`;
 const drawIds = (id) => [`fill-${id}`, `outline-${id}`, `line-${id}`, `point-${id}`, `label-${id}`, `raster-${id}`];
 
-function addLayer(map, item) {
+function verificationFilter(item, status) {
+  const config = item.land_information || {};
+  const included = config.show_in_administrative_boundary ??
+    /district|tehsil|mauza|khasra|possession|awarded|boundary|cadastral/i.test(item.name);
+  const value = status === 'verified'
+    ? config.verified_value
+    : config.unverified_value;
+
+  if (!included || !status || !config.verification_field || value === undefined || value === '') {
+    return null;
+  }
+
+  return [
+    '==',
+    ['to-string', ['get', config.verification_field]],
+    String(value),
+  ];
+}
+
+function addLayer(map, item, verificationStatus) {
   const source = sourceId(item.id);
-  const color = item.style?.color || '#2563eb';
+  const color = item.land_information?.boundary_color ||
+    item.style?.color ||
+    (/district/i.test(item.name)
+      ? '#d99000'
+      : /tehsil/i.test(item.name)
+        ? '#087f68'
+        : '#2563eb');
   const layerOpacity = item.style?.layer_opacity ?? 1;
+  const filter = verificationFilter(item, verificationStatus);
+  const filterOption = filter ? { filter } : {};
   if (item.geometry_type === 'Raster') {
     map.addSource(source,{type:'raster',tileSize:256,tiles:[`${window.location.origin}/api/layers/${item.id}/tile/?v=${item.version}&bbox={bbox-epsg-3857}`], ...(item.bbox?{bounds:item.bbox}:{})});
     map.addLayer({id:`raster-${item.id}`,type:'raster',source,paint:{'raster-opacity':(item.style?.raster_opacity??1)*layerOpacity}});
@@ -38,6 +65,7 @@ function addLayer(map, item) {
         'fill-color': color,
         'fill-opacity': (item.style?.fill_opacity ?? 0.3) * layerOpacity,
       },
+      ...filterOption,
     });
     map.addLayer({
       id: `outline-${item.id}`, type: 'line', source,
@@ -46,6 +74,7 @@ function addLayer(map, item) {
         'line-width': item.style?.line_width ?? 3,
         'line-opacity': layerOpacity,
       },
+      ...filterOption,
     });
   } else if (item.geometry_type === 'Line') {
     map.addLayer({
@@ -56,6 +85,7 @@ function addLayer(map, item) {
         'line-opacity': layerOpacity,
       },
       layout: { 'line-join': 'round', 'line-cap': 'round' },
+      ...filterOption,
     });
   } else {
     map.addLayer({
@@ -66,6 +96,7 @@ function addLayer(map, item) {
         'circle-opacity': layerOpacity,
         'circle-stroke-opacity': layerOpacity,
       },
+      ...filterOption,
     });
   }
   if (item.show_labels && item.label_field) {
@@ -86,6 +117,7 @@ function addLayer(map, item) {
         'text-halo-color': '#ffffff',
         'text-halo-width': 1.8,
       },
+      ...filterOption,
     });
   }
 }
@@ -124,6 +156,7 @@ export default function MapPanel({
   showEmptyNotice = true,
   showStatusBanner = true,
   showLandControls = false,
+  verificationStatus = null,
   initialCenter = DEFAULT_CENTER,
   initialZoom = 10.7,
 }) {
@@ -135,6 +168,19 @@ export default function MapPanel({
   const [viewportVersion, setViewportVersion] = useState(0);
   const [warning, setWarning] = useState('');
   layersRef.current = layers;
+  const visibleLayers = layers.filter(item => item.is_visible);
+  const visibleLayerKey = JSON.stringify(visibleLayers.map(item => [
+    item.id,
+    item.geometry_type,
+    item.version,
+    item.show_labels,
+    item.label_field,
+    item.label_min_zoom,
+    Boolean(item.preview_geojson),
+  ]));
+  const featureLayerKey = JSON.stringify(visibleLayers
+    .filter(item => item.geometry_type !== 'Raster' && !item.preview_geojson)
+    .map(item => [item.id, item.version, item.updated_at]));
 
   useEffect(() => {
     const map = new maplibregl.Map({
@@ -183,23 +229,105 @@ export default function MapPanel({
     for (const id of [...oldDrawIds].reverse()) {
       if (map.getLayer(id)) map.removeLayer(id);
     }
-    for (const id of map.getStyle().sources ? Object.keys(map.getStyle().sources) : []) {
+    const sources = map.getStyle()?.sources || {};
+    for (const id of Object.keys(sources)) {
       if (id.startsWith('data-') && map.getSource(id)) map.removeSource(id);
     }
     const newDrawIds = [];
-    for (const item of layers.filter(entry => entry.is_visible)) {
-      addLayer(map, item);
+    for (const item of visibleLayers) {
+      addLayer(map, item, verificationStatus);
       for (const id of drawIds(item.id)) if (map.getLayer(id)) newDrawIds.push(id);
     }
     drawIdsRef.current = newDrawIds;
-    // Trigger data fetch after dynamic source recreation.
-    setViewportVersion(value => value + 1);
+  }, [visibleLayerKey, ready]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map) return;
+
+    for (const item of visibleLayers) {
+      const source = map.getSource(sourceId(item.id));
+      if (source && item.preview_geojson) {
+        source.setData(item.preview_geojson);
+      }
+
+      const color = item.land_information?.boundary_color ||
+        item.style?.color ||
+        (/district/i.test(item.name)
+          ? '#d99000'
+          : /tehsil/i.test(item.name)
+            ? '#087f68'
+            : '#2563eb');
+      const layerOpacity = item.style?.layer_opacity ?? 1;
+      const ids = drawIds(item.id);
+
+      if (item.geometry_type === 'Raster') {
+        const rasterId = `raster-${item.id}`;
+        if (map.getLayer(rasterId)) {
+          map.setPaintProperty(
+            rasterId,
+            'raster-opacity',
+            (item.style?.raster_opacity ?? 1) * layerOpacity
+          );
+        }
+      } else if (item.geometry_type === 'Polygon') {
+        const fillId = ids[0];
+        const outlineId = ids[1];
+        if (map.getLayer(fillId)) {
+          map.setPaintProperty(fillId, 'fill-color', color);
+          map.setPaintProperty(
+            fillId,
+            'fill-opacity',
+            (item.style?.fill_opacity ?? 0.3) * layerOpacity
+          );
+        }
+        if (map.getLayer(outlineId)) {
+          map.setPaintProperty(outlineId, 'line-color', color);
+          map.setPaintProperty(outlineId, 'line-width', item.style?.line_width ?? 3);
+          map.setPaintProperty(outlineId, 'line-opacity', layerOpacity);
+        }
+      } else if (item.geometry_type === 'Line') {
+        const lineId = ids[2];
+        if (map.getLayer(lineId)) {
+          map.setPaintProperty(lineId, 'line-color', color);
+          map.setPaintProperty(lineId, 'line-width', item.style?.line_width ?? 3);
+          map.setPaintProperty(lineId, 'line-opacity', layerOpacity);
+        }
+      } else {
+        const pointId = ids[3];
+        if (map.getLayer(pointId)) {
+          map.setPaintProperty(pointId, 'circle-color', color);
+          map.setPaintProperty(pointId, 'circle-radius', item.style?.point_radius ?? 6);
+          map.setPaintProperty(pointId, 'circle-opacity', layerOpacity);
+          map.setPaintProperty(pointId, 'circle-stroke-opacity', layerOpacity);
+        }
+      }
+
+      const labelId = ids[4];
+      if (map.getLayer(labelId)) {
+        map.setLayoutProperty(labelId, 'text-size', item.label_size ?? 12);
+      }
+    }
   }, [layers, ready]);
 
   useEffect(() => {
     const map = mapRef.current;
+    if (!ready || !map) return;
+
+    for (const item of layers.filter(entry => entry.is_visible)) {
+      const filter = verificationFilter(item, verificationStatus);
+      for (const id of drawIds(item.id)) {
+        if (map.getLayer(id) && !id.startsWith('raster-')) {
+          map.setFilter(id, filter);
+        }
+      }
+    }
+  }, [layers, ready, verificationStatus]);
+
+  useEffect(() => {
+    const map = mapRef.current;
     if (!ready || !map) return undefined;
-    const visible = layers.filter(item => item.is_visible && item.geometry_type!=='Raster' && !item.preview_geojson);
+    const visible = visibleLayers.filter(item => item.geometry_type !== 'Raster' && !item.preview_geojson);
     if (visible.length === 0) { setWarning(''); return undefined; }
     const bounds = map.getBounds();
     const bbox = [
@@ -222,7 +350,7 @@ export default function MapPanel({
       if (!controller.signal.aborted) setWarning(alerts.filter(Boolean).join(' • '));
     });
     return () => controller.abort();
-  }, [layers, ready, viewportVersion]);
+  }, [featureLayerKey, ready, viewportVersion]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -233,7 +361,7 @@ export default function MapPanel({
     } else {
       map.fitBounds([[west, south], [east, north]], {
         padding: zoomTarget.padding ?? 80,
-        duration: 650,
+        duration: zoomTarget.duration ?? 650,
         maxZoom: zoomTarget.maxZoom ?? 16,
       });
     }
