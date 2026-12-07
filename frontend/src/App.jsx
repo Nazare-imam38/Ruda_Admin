@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Layers3, UploadCloud, Map, Database, CheckCircle2, AlertCircle,
+  Layers3, UploadCloud, Map, Database, CheckCircle2, AlertCircle, Globe2,
   Eye, EyeOff, ChevronRight, Crosshair, Table2, SlidersHorizontal,
   RefreshCcw, FilePlus2, X,
 } from 'lucide-react';
@@ -21,7 +21,7 @@ export default function App() {
   const previewBounds = useMemo(()=>draftPreview?.bbox?.join(',') || '',[draftPreview]);
   const [layers, setLayers] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
-  const [activeTab, setActiveTab] = useState('layers');
+  const [activeTab, setActiveTab] = useState(new URLSearchParams(window.location.search).get('tab') === 'upload' ? 'upload' : 'layers');
   const [activePage, setActivePage] = useState('gis');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tableOpen, setTableOpen] = useState(false);
@@ -94,6 +94,7 @@ export default function App() {
             >
               <Map size={17} /> Land Information
             </button>
+          <a className="metaverse-nav" href="/gis-metaverse"><Globe2 size={17}/> GIS Metaverse</a>
           <button className={activeTab === 'layers' ? 'active' : ''} onClick={() => setActiveTab('layers')}><Layers3 size={17}/> Map Layers</button>
           <button className={activeTab === 'upload' ? 'active' : ''} onClick={() => setActiveTab('upload')}><UploadCloud size={17}/> Upload dataset</button>
         </div>
@@ -121,6 +122,7 @@ export default function App() {
                 </div>)}
               </div>
             ))}
+            {layers.length > 0 && <a className="metaverse-layer-link" href={selectedId ? `/gis-metaverse?layer=${encodeURIComponent(selectedId)}` : '/gis-metaverse'}><Globe2 size={16}/> View published layers in GIS Metaverse</a>}
             {layers.length > 0 && <button className="button dashed full add-another" onClick={() => setActiveTab('upload')}><FilePlus2 size={16}/> Add another dataset</button>}
           </div>
         )}
@@ -133,7 +135,7 @@ export default function App() {
           </div>
         ) : (
           <>
-        <header className="topbar"><div className="topbar-title"><span>PROJECT / TEST ENVIRONMENT</span><h1>Dynamic GIS Layer Manager</h1></div><div className="topbar-actions"><span className="topbar-chip"><CheckCircle2 size={14}/> Independent of RUDA</span><button className="button topbar-upload" onClick={() => setActiveTab('upload')}><UploadCloud size={16}/> Upload dataset</button></div></header>
+        <header className="topbar"><div className="topbar-title"><span>PROJECT / TEST ENVIRONMENT</span><h1>Dynamic GIS Layer Manager</h1></div><div className="topbar-actions"><a href={selectedId ? `/gis-metaverse?layer=${encodeURIComponent(selectedId)}` : '/gis-metaverse'} className="metaverse-topbar-link"><Globe2 size={15}/> GIS Metaverse</a><span className="topbar-chip"><CheckCircle2 size={14}/> Independent of RUDA</span><button className="button topbar-upload" onClick={() => setActiveTab('upload')}><UploadCloud size={16}/> Upload dataset</button></div></header>
         <div className="workspace">
           <div className="map-workspace"><MapPanel layers={mapLayers} selectedLayer={selectedLayer} onOpenAttributes={() => setTableOpen(true)} zoomTarget={zoomTarget}/>
             {tableOpen && selectedLayer && (
