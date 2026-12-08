@@ -92,6 +92,7 @@ setBusy('publish');
     <label className="field-label">Layer group</label><select value={group} onChange={e=>setGroup(e.target.value)}>
       {['Uploaded Layers','MASTERPLAN','ADMINISTRATIVE','BASE DATA','Hydrology','Private Housing Schemes','Drone Imagery','Change Detection','Topographic'].map(g=><option key={g}>{g}</option>)}
     </select>
+    <p className="form-hint">GIS Metaverse placement: <b>Layer group</b> controls the category shown in the new Metaverse Layers panel; <b>Project ID</b> controls its project filter. Visible layers are displayed automatically after publishing.</p>
     <label className="field-label">Project ID (optional)</label><input type="number" min="1" value={projectId} onChange={e=>setProjectId(e.target.value)}/>
     <button className="button secondary full" type="button" disabled={!!busy||!file} onClick={inspect}>{busy==='preview'?<LoaderCircle className="spin" size={15}/>:<FileCheck2 size={15}/>} Inspect dataset</button>
     {preview&&<>

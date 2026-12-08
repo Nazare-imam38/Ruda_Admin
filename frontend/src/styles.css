@@ -59,3 +59,12 @@
   color: inherit;
   cursor: pointer;
 }
+/* Dynamic GIS Metaverse navigation inside the existing upload/catalog page. */
+.sidebar-tabs{flex-wrap:wrap}
+.sidebar-tabs .metaverse-nav{display:flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;color:#c8f4de;font-size:12px;font-weight:800;background:#174a37;border:1px solid #2d6c52;border-radius:8px;padding:11px 13px;flex:1 0 100%;transition:background .15s}
+.sidebar-tabs .metaverse-nav:hover{background:#24684a}
+.metaverse-topbar-link{display:flex;align-items:center;justify-content:center;gap:7px;padding:10px 12px;border:1px solid #c7e9d2;border-radius:8px;background:#e4f6e8;color:#12603c;text-decoration:none;font-size:12px;font-weight:800;white-space:nowrap}
+.metaverse-topbar-link:hover{background:#cfedda}
+.metaverse-layer-link{display:flex;align-items:center;gap:8px;border:1px solid #2d6c52;background:#184633;color:#d6f7e6;border-radius:8px;padding:11px;margin-top:12px;text-decoration:none;font-size:11px;font-weight:750}
+.metaverse-layer-link:hover{background:#226047}
+@media(max-width:770px){.metaverse-topbar-link{font-size:0;padding:8px}.metaverse-topbar-link svg{width:18px;height:18px}}

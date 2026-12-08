@@ -5,8 +5,19 @@ async function request(path, options = {}) {
   let body;
   try { body = await response.json(); } catch { body = null; }
   if (!response.ok) {
-    const details = body?.error || body?.detail || `Request failed (${response.status})`;
-    throw new Error(typeof details === 'string' ? details : JSON.stringify(details));
+    const details = body?.error || body?.detail;
+    if (details) {
+      throw new Error(typeof details === 'string' ? details : JSON.stringify(details));
+    }
+    // A Vite proxy connection error can appear as HTTP 500 in the browser,
+    // even when Django is healthy on a *different* port.
+    if (response.status >= 500) {
+      throw new Error(
+        `API ${response.status} at ${path}. Check that VITE_PROXY_TARGET matches the running Django port; ` +
+        'if it does, inspect the Django terminal for the underlying backend error.',
+      );
+    }
+    throw new Error(`Request failed (${response.status})`);
   }
   return body;
 }
