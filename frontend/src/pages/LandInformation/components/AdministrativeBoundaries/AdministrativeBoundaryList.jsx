@@ -21,12 +21,11 @@ function boundaryName(layer) {
 
 function boundaryColor(layer) {
   return layer.land_information?.boundary_color ||
-    layer.style?.color ||
     (/district/i.test(layer.name)
       ? '#d99000'
       : /tehsil/i.test(layer.name)
-        ? '#087f68'
-        : '#2563eb');
+        ? '#1d4ed8'
+        : layer.style?.color || '#2563eb');
 }
 
 function BoundaryRow({
@@ -168,21 +167,22 @@ export default function AdministrativeBoundaryList({
     () => layers
       .filter(isAdministrativeBoundary)
       .sort((a, b) => {
+        const priority = layer =>
+          /district/i.test(layer.name) ? 0 : /tehsil/i.test(layer.name) ? 1 : 2;
+        const priorityDifference = priority(a) - priority(b);
+        if (priorityDifference) return priorityDifference;
+
         const orderA = a.land_information?.filter_order ?? 100;
         const orderB = b.land_information?.filter_order ?? 100;
         return orderA - orderB || a.name.localeCompare(b.name);
       }),
     [layers]
   );
-  const canFilterStatus = boundaryLayers.some(
-    layer => layer.land_information?.verification_field
-  );
-
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
       <div className="mb-3 rounded-lg border border-emerald-800 bg-[#031f19] p-3">
         <p className="mb-2 text-[11px] leading-4 text-emerald-50/85">
-          Choose a data status for configured cadastral boundaries.
+          Select the data status to use for cadastral filters and layers in the map.
         </p>
         <div className="grid grid-cols-2 gap-2" role="group" aria-label="Data verification status">
           {[
@@ -204,11 +204,6 @@ export default function AdministrativeBoundaryList({
             </button>
           ))}
         </div>
-        {!canFilterStatus && (
-          <p className="mt-2 text-[10px] leading-4 text-emerald-100/55">
-            Choose a verification field in Layer Settings to filter by status.
-          </p>
-        )}
       </div>
 
       <section className="overflow-hidden rounded-lg border border-emerald-800">

@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Pencil,
+  Save,
   Search,
   X,
 } from 'lucide-react';
@@ -9,20 +11,6 @@ import { api } from '../../../../api';
 
 const PAGE_SIZE = 25;
 const REQUEST_PAGE_SIZE = 200;
-
-function propertiesToRows(features, configuredFields) {
-  const rows = features.map((feature, index) => ({
-    id: feature.id ?? index,
-    ...(feature.properties || {}),
-  }));
-  const fields = configuredFields?.length
-    ? configuredFields.filter(field =>
-        rows.some(row => Object.prototype.hasOwnProperty.call(row, field))
-      )
-    : Object.keys(rows[0] || {}).filter(field => field !== 'id');
-
-  return { fields, rows };
-}
 
 async function loadAllAttributeRows(layerId) {
   const firstPage = await api.attributes(layerId, 1, REQUEST_PAGE_SIZE);
@@ -46,7 +34,7 @@ async function loadAllAttributeRows(layerId) {
   return { fields: firstPage.fields || [], rows };
 }
 
-export default function BoundaryAttributeTable({ layer, onClose }) {
+export default function BoundaryAttributeTable({ layer, onClose, onUpdated }) {
   const [data, setData] = useState(null);
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState('');
@@ -55,13 +43,12 @@ export default function BoundaryAttributeTable({ layer, onClose }) {
   const [loading, setLoading] = useState(true);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState('');
-
-  const previewRows = useMemo(() => {
-    const features = layer.preview_geojson?.features;
-    return features?.length
-      ? propertiesToRows(features, layer.attribute_fields)
-      : null;
-  }, [layer.preview_geojson, layer.attribute_fields]);
+  const [editingId, setEditingId] = useState(null);
+  const [editValues, setEditValues] = useState({});
+  const [savingId, setSavingId] = useState(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [notice, setNotice] = useState('');
+  const canEdit = Boolean(layer.table_name);
 
   useEffect(() => {
     setPage(1);
@@ -69,17 +56,8 @@ export default function BoundaryAttributeTable({ layer, onClose }) {
     setSubmittedQuery('');
     setSearchRows(null);
     setError('');
-
-    if (previewRows) {
-      setData({
-        ...previewRows,
-        count: previewRows.rows.length,
-        total_pages: Math.ceil(previewRows.rows.length / PAGE_SIZE),
-        page_size: PAGE_SIZE,
-      });
-      setLoading(false);
-      return undefined;
-    }
+    setEditingId(null);
+    setNotice('');
 
     let active = true;
     setData(null);
@@ -98,10 +76,10 @@ export default function BoundaryAttributeTable({ layer, onClose }) {
     return () => {
       active = false;
     };
-  }, [layer.id, layer.version, layer.updated_at, previewRows]);
+  }, [layer.id, layer.version, layer.updated_at, refreshKey]);
 
   useEffect(() => {
-    if (previewRows || submittedQuery.trim() || page === 1) return undefined;
+    if (submittedQuery.trim() || page === 1) return undefined;
 
     let active = true;
     setLoading(true);
@@ -119,7 +97,7 @@ export default function BoundaryAttributeTable({ layer, onClose }) {
     return () => {
       active = false;
     };
-  }, [layer.id, page, previewRows, submittedQuery]);
+  }, [layer.id, page, submittedQuery, refreshKey]);
 
   useEffect(() => {
     const normalizedQuery = submittedQuery.trim().toLocaleLowerCase();
@@ -136,7 +114,7 @@ export default function BoundaryAttributeTable({ layer, onClose }) {
 
     async function searchRowsAcrossLayer() {
       try {
-        const allData = previewRows || await loadAllAttributeRows(layer.id);
+        const allData = await loadAllAttributeRows(layer.id);
         if (!active) return;
         const matchingRows = allData.rows.filter(row =>
           allData.fields.some(field =>
@@ -157,32 +135,71 @@ export default function BoundaryAttributeTable({ layer, onClose }) {
     return () => {
       active = false;
     };
-  }, [layer.id, submittedQuery, previewRows]);
+  }, [layer.id, submittedQuery, refreshKey]);
 
   const isSearching = Boolean(submittedQuery.trim());
-  const fields = previewRows?.fields || data?.fields || [];
+  const fields = data?.fields || [];
   const filteredCount = searchRows?.length || 0;
   const totalPages = isSearching
     ? searchRows
       ? Math.max(1, Math.ceil(filteredCount / PAGE_SIZE))
       : null
-    : previewRows
-      ? Math.max(1, Math.ceil(previewRows.rows.length / PAGE_SIZE))
-      : data?.total_pages;
+    : data?.total_pages;
   const rows = isSearching && searchRows
     ? searchRows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
-    : previewRows
-      ? previewRows.rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
-      : data?.rows || [];
+    : data?.rows || [];
   const count = isSearching
     ? searchRows?.length || 0
-    : previewRows?.rows.length ?? data?.count ?? layer.feature_count;
+    : data?.count ?? layer.feature_count;
 
   useEffect(() => {
     if (isSearching && searchRows && totalPages && page > totalPages) {
       setPage(totalPages);
     }
   }, [isSearching, page, searchRows, totalPages]);
+
+  function startEditing(row) {
+    setEditingId(row.id);
+    setEditValues(Object.fromEntries(
+      fields.map(field => [field, row[field] ?? ''])
+    ));
+    setError('');
+    setNotice('');
+  }
+
+  function cancelEditing() {
+    setEditingId(null);
+    setEditValues({});
+  }
+
+  async function saveRow(row) {
+    const changedValues = Object.fromEntries(
+      fields
+        .filter(field => String(row[field] ?? '') !== String(editValues[field] ?? ''))
+        .map(field => [field, editValues[field]])
+    );
+    if (!Object.keys(changedValues).length) {
+      cancelEditing();
+      return;
+    }
+
+    try {
+      setSavingId(row.id);
+      setError('');
+      setNotice('');
+      const result = await api.updateFeature(layer.id, row.id, changedValues);
+      setEditingId(null);
+      setEditValues({});
+      setNotice('Changes saved successfully.');
+      onUpdated?.(layer.id, result.updated_at);
+      setPage(1);
+      setRefreshKey(value => value + 1);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingId(null);
+    }
+  }
 
   function runSearch(event) {
     event.preventDefault();
@@ -279,51 +296,121 @@ export default function BoundaryAttributeTable({ layer, onClose }) {
           <p className="p-3 text-xs text-emerald-100/65">
             {searching ? 'Searching all records...' : 'Loading attributes...'}
           </p>
-        ) : !data?.fields?.length && !previewRows?.fields?.length ? (
+        ) : !data?.fields?.length ? (
           <p className="p-3 text-xs text-emerald-100/65">
             No attribute columns are available for this layer.
           </p>
         ) : (
-          <table className="w-full min-w-max border-collapse text-left text-[10px]">
-            <thead className="sticky top-0 bg-[#082d22] text-emerald-200">
-              <tr>
-                <th className="px-3 py-2 font-bold">SR NO.</th>
-                {fields.map(field => (
-                  <th key={field} className="px-3 py-2 font-bold">{field}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.length ? rows.map((row, index) => (
-                <tr
-                  key={row.id ?? row._row_id ?? index}
-                  className="border-t border-emerald-900/70 hover:bg-emerald-900/30"
-                >
-                  <td className="px-3 py-2 text-emerald-100/65">
-                    {(page - 1) * PAGE_SIZE + index + 1}
-                  </td>
-                  {fields.map(field => (
-                    <td
-                      key={field}
-                      className="max-w-[240px] truncate px-3 py-2 text-emerald-50"
-                      title={String(row[field] ?? '')}
-                    >
-                      {row[field] == null ? '—' : String(row[field])}
-                    </td>
-                  ))}
-                </tr>
-              )) : (
+          <>
+            {notice && (
+              <p className="px-3 py-1.5 text-[10px] text-lime-300" role="status">
+                {notice}
+              </p>
+            )}
+            {!canEdit && (
+              <p className="px-3 py-1.5 text-[10px] text-amber-200/80">
+                Editing is unavailable because this layer has no managed PostGIS table.
+              </p>
+            )}
+            <table className="w-full min-w-max border-collapse text-left text-[10px]">
+              <thead className="sticky top-0 bg-[#082d22] text-emerald-200">
                 <tr>
-                  <td
-                    colSpan={fields.length + 1}
-                    className="px-3 py-5 text-center text-emerald-100/55"
-                  >
-                    {isSearching ? 'No matching records.' : 'No records available.'}
-                  </td>
+                  <th className="px-3 py-2 font-bold">SR NO.</th>
+                  {fields.map(field => (
+                    <th key={field} className="px-3 py-2 font-bold">{field}</th>
+                  ))}
+                  {canEdit && <th className="px-3 py-2 font-bold">Actions</th>}
                 </tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {rows.length ? rows.map((row, index) => {
+                  const isEditing = editingId === row.id;
+                  const isSaving = savingId === row.id;
+                  return (
+                    <tr
+                      key={row.id ?? row._row_id ?? index}
+                      className="border-t border-emerald-900/70 hover:bg-emerald-900/30"
+                    >
+                      <td className="px-3 py-2 text-emerald-100/65">
+                        {(page - 1) * PAGE_SIZE + index + 1}
+                      </td>
+                      {fields.map(field => (
+                        <td
+                          key={field}
+                          className="max-w-[240px] truncate px-3 py-2 text-emerald-50"
+                          title={String(row[field] ?? '')}
+                        >
+                          {isEditing ? (
+                            <input
+                              className="w-full min-w-20 rounded border border-emerald-700 bg-[#061711] px-1.5 py-1 text-[10px] text-white outline-none focus:border-lime-400"
+                              value={editValues[field] ?? ''}
+                              disabled={isSaving}
+                              onChange={event =>
+                                setEditValues(values => ({
+                                  ...values,
+                                  [field]: event.target.value,
+                                }))
+                              }
+                              aria-label={`Edit ${field}`}
+                            />
+                          ) : (
+                            row[field] == null ? '—' : String(row[field])
+                          )}
+                        </td>
+                      ))}
+                      {canEdit && (
+                        <td className="px-3 py-2">
+                          {isEditing ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                className="rounded p-1 text-lime-300 hover:bg-emerald-800 disabled:opacity-50"
+                                aria-label="Save row changes"
+                                title="Save changes"
+                                disabled={isSaving}
+                                onClick={() => saveRow(row)}
+                              >
+                                <Save size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="rounded p-1 text-emerald-100/70 hover:bg-emerald-800 disabled:opacity-50"
+                                aria-label="Cancel row editing"
+                                disabled={isSaving}
+                                onClick={cancelEditing}
+                              >
+                                <X size={14} />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="rounded p-1 text-emerald-100/70 hover:bg-emerald-800 disabled:opacity-50"
+                              aria-label="Edit row"
+                              title="Edit row"
+                              disabled={editingId !== null || savingId !== null}
+                              onClick={() => startEditing(row)}
+                            >
+                              <Pencil size={14} />
+                            </button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                }) : (
+                  <tr>
+                    <td
+                      colSpan={fields.length + (canEdit ? 2 : 1)}
+                      className="px-3 py-5 text-center text-emerald-100/55"
+                    >
+                      {isSearching ? 'No matching records.' : 'No records available.'}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </>
         )}
       </div>
     </section>

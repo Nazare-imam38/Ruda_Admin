@@ -3,3 +3,4 @@ from .LayerManagementViews import *
 from .LayerUploadViews import *
 from .LayerFeatureEditViews import *
 from .LayerSchemaViews import *
+from .LayerEditableViews import *

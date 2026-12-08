@@ -40,15 +40,18 @@ function verificationFilter(item, status) {
   ];
 }
 
-function addLayer(map, item, verificationStatus) {
-  const source = sourceId(item.id);
-  const color = item.land_information?.boundary_color ||
-    item.style?.color ||
+function boundaryColor(item) {
+  return item.land_information?.boundary_color ||
     (/district/i.test(item.name)
       ? '#d99000'
       : /tehsil/i.test(item.name)
-        ? '#087f68'
-        : '#2563eb');
+        ? '#1d4ed8'
+        : item.style?.color || '#2563eb');
+}
+
+function addLayer(map, item, verificationStatus) {
+  const source = sourceId(item.id);
+  const color = boundaryColor(item);
   const layerOpacity = item.style?.layer_opacity ?? 1;
   const filter = verificationFilter(item, verificationStatus);
   const filterOption = filter ? { filter } : {};
@@ -251,13 +254,7 @@ export default function MapPanel({
         source.setData(item.preview_geojson);
       }
 
-      const color = item.land_information?.boundary_color ||
-        item.style?.color ||
-        (/district/i.test(item.name)
-          ? '#d99000'
-          : /tehsil/i.test(item.name)
-            ? '#087f68'
-            : '#2563eb');
+      const color = boundaryColor(item);
       const layerOpacity = item.style?.layer_opacity ?? 1;
       const ids = drawIds(item.id);
 
