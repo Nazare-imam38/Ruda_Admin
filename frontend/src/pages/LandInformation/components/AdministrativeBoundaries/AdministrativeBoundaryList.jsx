@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
-  Grid2X2,
   Palette,
 } from 'lucide-react';
 
@@ -19,6 +18,13 @@ function boundaryName(layer) {
   return /boundary|land$/i.test(name) ? name : `${name} Boundary`;
 }
 
+function administrativeLevel(layer) {
+  const name = `${layer.name} ${layer.land_information?.display_name || ''}`;
+  return ['District', 'Tehsil', 'Mauza', 'Khasra'].find(level =>
+    new RegExp(level, 'i').test(name)
+  );
+}
+
 function boundaryColor(layer) {
   return layer.land_information?.boundary_color ||
     (/district/i.test(layer.name)
@@ -28,33 +34,57 @@ function boundaryColor(layer) {
         : layer.style?.color || '#2563eb');
 }
 
-function BoundaryRow({
-  layer,
-  selectedNames = [],
+function BoundaryGroupRow({
+  group,
   onChange,
   onOpenAttributes,
 }) {
   const [expanded, setExpanded] = useState(false);
-  const color = boundaryColor(layer);
-  const opacity = Math.round((layer.style?.layer_opacity ?? 1) * 100);
-  const name = boundaryName(layer);
+  const { layers, level } = group;
+  const name = level ? `${level} Boundary` : boundaryName(layers[0]);
+  const color = boundaryColor(layers[0]);
+  const opacity = Math.round(
+    layers.reduce((sum, layer) => sum + (layer.style?.layer_opacity ?? 1), 0) /
+      layers.length * 100
+  );
+  const allVisible = layers.every(layer => layer.is_visible);
+  const selectedNames = [...new Set(layers.flatMap(layer =>
+    group.selectedNamesByLayer?.[layer.id] || []
+  ))];
+  const featureCount = layers.reduce(
+    (sum, layer) => sum + Number(layer.feature_count || 0),
+    0
+  );
+  const verificationFields = [...new Set(layers
+    .map(layer => layer.land_information?.verification_field)
+    .filter(Boolean))];
 
   function updateColor(value) {
-    onChange(layer.id, {
-      style: { ...layer.style, color: value },
-      land_information: {
-        ...layer.land_information,
-        boundary_color: value,
-      },
+    layers.forEach(layer => {
+      onChange(layer.id, {
+        style: { ...layer.style, color: value },
+        land_information: {
+          ...layer.land_information,
+          boundary_color: value,
+        },
+      });
     });
   }
 
   function updateOpacity(value) {
-    onChange(layer.id, {
-      style: {
-        ...layer.style,
-        layer_opacity: Number(value) / 100,
-      },
+    layers.forEach(layer => {
+      onChange(layer.id, {
+        style: {
+          ...layer.style,
+          layer_opacity: Number(value) / 100,
+        },
+      });
+    });
+  }
+
+  function updateVisibility(visible) {
+    layers.forEach(layer => {
+      onChange(layer.id, { is_visible: visible });
     });
   }
 
@@ -65,10 +95,8 @@ function BoundaryRow({
           type="checkbox"
           className="h-4 w-4 shrink-0 accent-[#9fe47b]"
           aria-label={`Show ${name} on map`}
-          checked={Boolean(layer.is_visible)}
-          onChange={event =>
-            onChange(layer.id, { is_visible: event.target.checked })
-          }
+          checked={allVisible}
+          onChange={event => updateVisibility(event.target.checked)}
         />
         <label
           className="grid h-5 w-5 shrink-0 cursor-pointer place-items-center rounded border border-white/30"
@@ -83,27 +111,18 @@ function BoundaryRow({
             onChange={event => updateColor(event.target.value)}
           />
         </label>
-        <button
-          type="button"
-          className="min-w-0 flex-1 truncate text-left text-xs font-semibold text-slate-100 hover:text-emerald-200"
-          title={`Open ${name} attributes`}
-          onClick={() => onOpenAttributes(layer.id)}
-        >
+        <span className="min-w-0 flex-1 truncate text-xs font-semibold text-slate-100" title={name}>
           {name}
-        </button>
+          {layers.length > 1 && (
+            <span className="ml-1.5 text-[10px] font-normal text-emerald-100/60">
+              {layers.length} layers
+            </span>
+          )}
+        </span>
         <button
           type="button"
           className="grid h-7 w-7 shrink-0 place-items-center rounded text-emerald-100/80 hover:bg-emerald-800"
-          aria-label={`Open ${name} attributes`}
-          title="Open attribute table"
-          onClick={() => onOpenAttributes(layer.id)}
-        >
-          <Grid2X2 size={16} />
-        </button>
-        <button
-          type="button"
-          className="grid h-7 w-7 shrink-0 place-items-center rounded text-emerald-100/80 hover:bg-emerald-800"
-          aria-label={`${expanded ? 'Collapse' : 'Expand'} ${name} legend`}
+          aria-label={`${expanded ? 'Collapse' : 'Expand'} ${name} details`}
           aria-expanded={expanded}
           onClick={() => setExpanded(value => !value)}
         >
@@ -134,18 +153,44 @@ function BoundaryRow({
             {name}
           </div>
           <p className="text-emerald-50/75">
-            Total: {Number(layer.feature_count || 0).toLocaleString()}
+            Total: {featureCount.toLocaleString()}
           </p>
           {selectedNames.length > 0 && (
             <p className="mt-1 truncate text-emerald-50/75" title={selectedNames.join(', ')}>
               Selected: {selectedNames.join(', ')}
             </p>
           )}
-          {layer.land_information?.verification_field ? (
+          {verificationFields.length > 0 && (
             <p className="mt-1 text-emerald-50/60">
-              Status: {layer.land_information.verification_field}
+              Status: {verificationFields.join(', ')}
             </p>
-          ) : null}
+          )}
+          <div className="mt-2 space-y-1 border-t border-emerald-900 pt-2">
+            {layers.map(layer => (
+              <div key={layer.id} className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  className="h-3.5 w-3.5 shrink-0 accent-[#9fe47b]"
+                  aria-label={`Show ${layer.name} on map`}
+                  checked={Boolean(layer.is_visible)}
+                  onChange={event =>
+                    onChange(layer.id, { is_visible: event.target.checked })
+                  }
+                />
+                <button
+                  type="button"
+                  className="min-w-0 flex-1 truncate text-left text-emerald-50/80 hover:text-emerald-200"
+                  title={`Open ${layer.name} attributes`}
+                  onClick={() => onOpenAttributes(layer.id)}
+                >
+                  {layer.name}
+                </button>
+                <span className="shrink-0 text-emerald-100/60">
+                  {Number(layer.feature_count || 0).toLocaleString()}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>
@@ -163,21 +208,38 @@ export default function AdministrativeBoundaryList({
   onLayerChange,
   onOpenAttributes,
 }) {
-  const boundaryLayers = useMemo(
-    () => layers
-      .filter(isAdministrativeBoundary)
-      .sort((a, b) => {
-        const priority = layer =>
-          /district/i.test(layer.name) ? 0 : /tehsil/i.test(layer.name) ? 1 : 2;
-        const priorityDifference = priority(a) - priority(b);
-        if (priorityDifference) return priorityDifference;
+  const boundaryGroups = useMemo(() => {
+    const groups = new Map();
+    layers.filter(isAdministrativeBoundary).forEach(layer => {
+      const level = administrativeLevel(layer);
+      const key = level ? `level:${level.toLowerCase()}` : `layer:${layer.id}`;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          level,
+          layers: [],
+          selectedNamesByLayer,
+        });
+      }
+      groups.get(key).layers.push(layer);
+    });
 
-        const orderA = a.land_information?.filter_order ?? 100;
-        const orderB = b.land_information?.filter_order ?? 100;
-        return orderA - orderB || a.name.localeCompare(b.name);
-      }),
-    [layers]
-  );
+    const priority = { district: 0, tehsil: 1, mauza: 2, khasra: 3 };
+    return [...groups.values()].sort((a, b) => {
+      const priorityDifference =
+        (priority[a.level?.toLowerCase()] ?? 4) -
+        (priority[b.level?.toLowerCase()] ?? 4);
+      if (priorityDifference) return priorityDifference;
+
+      const orderA = Math.min(...a.layers.map(layer =>
+        layer.land_information?.filter_order ?? 100
+      ));
+      const orderB = Math.min(...b.layers.map(layer =>
+        layer.land_information?.filter_order ?? 100
+      ));
+      return orderA - orderB || a.layers[0].name.localeCompare(b.layers[0].name);
+    });
+  }, [layers, selectedNamesByLayer]);
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
       <div className="mb-3 rounded-lg border border-emerald-800 bg-[#031f19] p-3">
@@ -223,12 +285,11 @@ export default function AdministrativeBoundaryList({
               <p className="px-3 py-4 text-xs text-emerald-100/70">
                 Loading boundaries...
               </p>
-            ) : boundaryLayers.length ? (
-              boundaryLayers.map(layer => (
-                <BoundaryRow
-                  key={layer.id}
-                  layer={layer}
-                  selectedNames={selectedNamesByLayer?.[layer.id] || []}
+            ) : boundaryGroups.length ? (
+              boundaryGroups.map(group => (
+                <BoundaryGroupRow
+                  key={group.key}
+                  group={group}
                   onChange={onLayerChange}
                   onOpenAttributes={onOpenAttributes}
                 />
