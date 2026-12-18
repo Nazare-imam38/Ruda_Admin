@@ -2,27 +2,28 @@ import { useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Grid2X2,
   Palette,
 } from 'lucide-react';
+import {
+  administrativeLevel,
+  matchesVerificationStatus,
+  rudaTableName,
+} from './boundaryStatus';
 
 const ADMIN_BOUNDARY_NAME =
-  /district|tehsil|mauza|khasra|possession|awarded|boundary|cadastral/i;
+  /district|tehsil|mauza|khasra|kharsa|possession|awarded|boundary|cadastral/i;
 
 function isAdministrativeBoundary(layer) {
   return layer.land_information?.show_in_administrative_boundary ??
-    ADMIN_BOUNDARY_NAME.test(layer.name);
+    ADMIN_BOUNDARY_NAME.test(
+      `${layer.name} ${layer.table_name || ''} ${layer.land_information?.display_name || ''}`
+    );
 }
 
 function boundaryName(layer) {
   const name = layer.land_information?.display_name || layer.name;
   return /boundary|land$/i.test(name) ? name : `${name} Boundary`;
-}
-
-function administrativeLevel(layer) {
-  const name = `${layer.name} ${layer.land_information?.display_name || ''}`;
-  return ['District', 'Tehsil', 'Mauza', 'Khasra'].find(level =>
-    new RegExp(level, 'i').test(name)
-  );
 }
 
 function boundaryColor(layer) {
@@ -41,7 +42,13 @@ function BoundaryGroupRow({
 }) {
   const [expanded, setExpanded] = useState(false);
   const { layers, level } = group;
-  const name = level ? `${level} Boundary` : boundaryName(layers[0]);
+  const rudaTable = rudaTableName(layers[0]);
+  const rudaLabel = {
+    ruda_mauza: 'RUDA Mauza Boundary',
+    ruda_kharsa: 'RUDA Kharsa Boundary',
+    ruda_khasra: 'RUDA Khasra Boundary',
+  }[rudaTable];
+  const name = rudaLabel || (level ? `${level} Boundary` : boundaryName(layers[0]));
   const color = boundaryColor(layers[0]);
   const opacity = Math.round(
     layers.reduce((sum, layer) => sum + (layer.style?.layer_opacity ?? 1), 0) /
@@ -119,6 +126,15 @@ function BoundaryGroupRow({
             </span>
           )}
         </span>
+        <button
+          type="button"
+          className="grid h-7 w-7 shrink-0 place-items-center rounded text-emerald-100/80 hover:bg-emerald-800"
+          aria-label={`Open ${name} attribute table`}
+          title="Open attribute table"
+          onClick={() => onOpenAttributes(layers[0].id)}
+        >
+          <Grid2X2 size={15} />
+        </button>
         <button
           type="button"
           className="grid h-7 w-7 shrink-0 place-items-center rounded text-emerald-100/80 hover:bg-emerald-800"
@@ -210,19 +226,22 @@ export default function AdministrativeBoundaryList({
 }) {
   const boundaryGroups = useMemo(() => {
     const groups = new Map();
-    layers.filter(isAdministrativeBoundary).forEach(layer => {
-      const level = administrativeLevel(layer);
-      const key = level ? `level:${level.toLowerCase()}` : `layer:${layer.id}`;
-      if (!groups.has(key)) {
-        groups.set(key, {
-          key,
-          level,
-          layers: [],
-          selectedNamesByLayer,
-        });
-      }
-      groups.get(key).layers.push(layer);
-    });
+    layers
+      .filter(isAdministrativeBoundary)
+      .filter(layer => matchesVerificationStatus(layer, verificationStatus))
+      .forEach(layer => {
+        const level = administrativeLevel(layer);
+        const key = level ? `level:${level.toLowerCase()}` : `layer:${layer.id}`;
+        if (!groups.has(key)) {
+          groups.set(key, {
+            key,
+            level,
+            layers: [],
+            selectedNamesByLayer,
+          });
+        }
+        groups.get(key).layers.push(layer);
+      });
 
     const priority = { district: 0, tehsil: 1, mauza: 2, khasra: 3 };
     return [...groups.values()].sort((a, b) => {
@@ -239,7 +258,10 @@ export default function AdministrativeBoundaryList({
       ));
       return orderA - orderB || a.layers[0].name.localeCompare(b.layers[0].name);
     });
-  }, [layers, selectedNamesByLayer]);
+  }, [layers, selectedNamesByLayer, verificationStatus]);
+  const missingRudaTables = ['ruda_mauza', 'ruda_kharsa'].filter(tableName =>
+    !layers.some(layer => rudaTableName(layer) === tableName)
+  );
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
       <div className="mb-3 rounded-lg border border-emerald-800 bg-[#031f19] p-3">
@@ -286,18 +308,26 @@ export default function AdministrativeBoundaryList({
                 Loading boundaries...
               </p>
             ) : boundaryGroups.length ? (
-              boundaryGroups.map(group => (
-                <BoundaryGroupRow
-                  key={group.key}
-                  group={group}
-                  onChange={onLayerChange}
-                  onOpenAttributes={onOpenAttributes}
-                />
-              ))
+              <>
+                {boundaryGroups.map(group => (
+                  <BoundaryGroupRow
+                    key={group.key}
+                    group={group}
+                    onChange={onLayerChange}
+                    onOpenAttributes={onOpenAttributes}
+                  />
+                ))}
+                {verificationStatus === 'unverified' && missingRudaTables.length > 0 && (
+                  <p className="px-3 py-3 text-[11px] leading-4 text-amber-100/75" role="status">
+                    Not added yet: {missingRudaTables.join(', ')}.
+                  </p>
+                )}
+              </>
             ) : (
               <p className="px-3 py-4 text-xs leading-5 text-emerald-100/65">
-                No boundary layers are configured. Enable Show in Administrative
-                Boundaries in a layer&apos;s Land Information settings.
+                {verificationStatus === 'unverified'
+                  ? `Not added yet: ${missingRudaTables.join(', ')}.`
+                  : 'No boundary layers are configured. Enable Show in Administrative Boundaries in a layer\'s Land Information settings.'}
               </p>
             )}
           </div>

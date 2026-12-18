@@ -120,7 +120,7 @@ export default function LayerManager({
 
   return (
     <aside
-      className="absolute left-[60px] top-6 z-20 flex max-h-[calc(100%-3rem)] w-[310px] max-w-[calc(100%-5rem)] flex-col overflow-hidden rounded-xl border border-emerald-800 bg-[#062d24]/[0.97] text-slate-100 shadow-2xl ring-1 ring-black/10 max-sm:left-[60px] max-sm:top-[116px] max-sm:max-h-[calc(100%-8rem)] max-sm:w-[min(310px,calc(100%-4.5rem))]"
+      className="absolute left-[58px] top-5 z-20 flex max-h-[calc(100%-2.5rem)] w-[278px] max-w-[calc(100%-5rem)] flex-col overflow-hidden rounded-xl border border-emerald-800 bg-[#062d24]/[0.97] text-slate-100 shadow-2xl ring-1 ring-black/10 max-sm:left-[58px] max-sm:top-[108px] max-sm:max-h-[calc(100%-7rem)] max-sm:w-[min(278px,calc(100%-4.25rem))]"
       aria-label="Layer manager"
     >
       <div className="flex h-[48px] shrink-0 items-center justify-between border-b border-emerald-900 px-3.5">

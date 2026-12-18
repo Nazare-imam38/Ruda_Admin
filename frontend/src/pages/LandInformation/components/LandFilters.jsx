@@ -1,11 +1,71 @@
 
 import { useEffect, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
+import Select from 'react-select';
 import { api } from '../../../api';
 
-const viewOptions = ['District', 'Tehsil', 'Mauza'];
+const viewOptions = [
+  { value: 'khasra', label: 'Khasra' },
+  { value: 'square', label: 'Square' },
+  { value: 'acre', label: 'Acre' },
+];
+const parcelTypes = {
+  khasra: {
+    label: 'Khasra No',
+    pattern: /khasra|kharsa/i,
+    fields: ['kh', 'k', 'khasra', 'khasra_no', 'khasra_id', 'join_shp'],
+  },
+  square: {
+    label: 'Square No',
+    pattern: /square|\bsq\b/i,
+    fields: ['sq', 'square', 'square_no', 'square_id', 's'],
+  },
+  acre: {
+    label: 'Acre No',
+    pattern: /acre/i,
+    fields: ['acre', 'acre_no', 'ac', 'name', 'gid'],
+  },
+};
 const layerDataCache = new Map();
 const FILTER_PAGE_SIZE = 200;
+
+const selectStyles = {
+  control: (base, state) => ({
+    ...base,
+    minHeight: 30,
+    height: 30,
+    borderColor: state.isFocused ? '#059669' : '#cbd5e1',
+    borderRadius: 6,
+    boxShadow: state.isFocused ? '0 0 0 2px rgb(5 150 105 / 20%)' : 'none',
+    '&:hover': { borderColor: '#10b981' },
+  }),
+  valueContainer: base => ({ ...base, padding: '0 8px' }),
+  indicatorsContainer: base => ({ ...base, height: 28 }),
+  dropdownIndicator: base => ({ ...base, padding: 5 }),
+  clearIndicator: base => ({ ...base, padding: 4 }),
+  singleValue: base => ({
+    ...base,
+    margin: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  }),
+  input: base => ({ ...base, margin: 0, padding: 0 }),
+  menu: base => ({ ...base, zIndex: 60, marginTop: 4 }),
+  menuPortal: base => ({ ...base, zIndex: 60 }),
+  menuList: base => ({ ...base, maxHeight: 200 }),
+  option: (base, state) => ({
+    ...base,
+    padding: '7px 10px',
+    fontSize: 12,
+    backgroundColor: state.isSelected
+      ? '#047857'
+      : state.isFocused
+        ? '#ecfdf5'
+        : '#fff',
+    color: state.isSelected ? '#fff' : '#334155',
+  }),
+};
 
 function nameField(fields = [], kind) {
   const normalizedKind = kind.toLowerCase();
@@ -16,6 +76,21 @@ function nameField(fields = [], kind) {
     fields.find(field => field.toLowerCase().includes(normalizedKind)) ||
     fields.find(field => /name/i.test(field))
   );
+}
+
+function parcelNumberField(fields, viewBy) {
+  const config = parcelTypes[viewBy];
+  if (!config) return null;
+
+  return config.fields
+    .map(candidate => fields.find(field => field.trim().toLowerCase() === candidate))
+    .find(Boolean) || fields.find(field =>
+      new RegExp(`(^|_)${viewBy}(_|$)|${viewBy}.*(no|number)`, 'i').test(field)
+    );
+}
+
+function layerDescription(layer) {
+  return `${layer.name} ${layer.table_name || ''} ${layer.land_information?.display_name || ''}`;
 }
 
 function normalize(value) {
@@ -94,7 +169,7 @@ function FilterDropdown({
       : `${selected.length} selected`;
 
   return (
-    <div className="relative w-[132px] shrink-0 max-[1100px]:w-auto max-[1100px]:min-w-0 max-[1100px]:flex-1 max-sm:w-[calc(50%-0.375rem)] max-sm:shrink-0">
+    <div className="relative w-[124px] shrink-0">
       <button
         type="button"
         className="flex h-[43px] w-full items-center justify-between rounded-lg border border-slate-300 bg-white px-2.5 text-left text-slate-700 shadow-sm outline-none transition hover:border-emerald-500 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 disabled:cursor-not-allowed disabled:opacity-70"
@@ -172,6 +247,7 @@ export default function LandFilters({
   onSelectionChange,
   onTehsilSelectionChange,
   onMauzaSelectionChange,
+  onParcelSelectionChange,
 }) {
   const [districts, setDistricts] = useState([]);
   const [tehsils, setTehsils] = useState([]);
@@ -181,7 +257,10 @@ export default function LandFilters({
   const [openDropdown, setOpenDropdown] = useState('');
   const [selectedTehsils, setSelectedTehsils] = useState([]);
   const [selectedMauzas, setSelectedMauzas] = useState([]);
-  const [viewBy, setViewBy] = useState([]);
+  const [viewBy, setViewBy] = useState('');
+  const [parcelOptions, setParcelOptions] = useState([]);
+  const [selectedParcel, setSelectedParcel] = useState(null);
+  const [parcelLoading, setParcelLoading] = useState(false);
 
   const districtLayers = layers.filter(layer =>
     /district/i.test(layer.name)
@@ -207,6 +286,21 @@ export default function LandFilters({
     layer.relationship?.parent_field,
     layer.relationship?.child_field,
   ]));
+  const parcelLayers = layers.filter(layer =>
+    Object.values(parcelTypes).some(type => type.pattern.test(layerDescription(layer)))
+  );
+  const parcelLayerKey = JSON.stringify(parcelLayers.map(layer => [
+    layer.id,
+    layer.name,
+    layer.table_name,
+    layer.land_information?.display_name,
+    layer.relationship?.parent_layer_id,
+    layer.relationship?.parent_field,
+    layer.relationship?.child_field,
+    layer.version,
+    layer.updated_at,
+  ]));
+  const selectedMauzasKey = JSON.stringify(selectedMauzas);
 
   // Load District names from the District attribute table.
   useEffect(() => {
@@ -436,6 +530,132 @@ export default function LandFilters({
     mauzaLayerKey,
   ]);
 
+  useEffect(() => {
+    let active = true;
+
+    async function loadParcelOptions() {
+      setParcelOptions([]);
+      setSelectedParcel(null);
+      onParcelSelectionChange?.(null);
+
+      if (!viewBy || !selectedMauzas.length) {
+        setParcelLoading(false);
+        return;
+      }
+
+      const config = parcelTypes[viewBy];
+      const matchingLayers = parcelLayers.filter(layer =>
+        config.pattern.test(layerDescription(layer))
+      );
+      if (!matchingLayers.length) {
+        setError(`No ${config.label} layer is available.`);
+        setParcelLoading(false);
+        return;
+      }
+
+      const linkedLayers = matchingLayers.flatMap(layer => {
+        const relationship = layer.relationship || {};
+        const parentLayer = mauzaLayers.find(
+          item => String(item.id) === String(relationship.parent_layer_id)
+        );
+        return parentLayer ? [{ layer, parentLayer, relationship }] : [];
+      });
+      if (!linkedLayers.length) {
+        setError(`Please configure a Mauza relationship for the ${config.label} layer in Layer Settings.`);
+        setParcelLoading(false);
+        return;
+      }
+
+      try {
+        setParcelLoading(true);
+        setError('');
+        const valuesByLayer = await Promise.all(linkedLayers.map(async ({
+          layer,
+          parentLayer,
+          relationship,
+        }) => {
+          const { parent_field: parentField, child_field: childField } = relationship;
+          if (!parentField || !childField) {
+            throw new Error(
+              `Please configure the Mauza relationship for ${layer.name} in Layer Settings.`
+            );
+          }
+
+          const [mauzaData, parcelData] = await Promise.all([
+            loadLayerData(parentLayer),
+            loadLayerData(layer),
+          ]);
+          const mauzaName = nameField(mauzaData.fields, 'mauza');
+          const parcelNumber = parcelNumberField(parcelData.fields, viewBy);
+          if (
+            !mauzaName ||
+            !mauzaData.fields.includes(parentField) ||
+            !parcelData.fields.includes(childField) ||
+            !parcelNumber
+          ) {
+            throw new Error(
+              `A Mauza relationship or ${config.label} field was not found for ${layer.name}.`
+            );
+          }
+
+          const selectedMauzaIds = new Set(
+            mauzaData.rows
+              .filter(row => selectedMauzas.some(
+                name => normalize(name) === normalize(row[mauzaName])
+              ))
+              .map(row => normalize(row[parentField]))
+              .filter(Boolean)
+          );
+
+          const values = parcelData.rows
+            .filter(row => selectedMauzaIds.has(normalize(row[childField])))
+            .map(row => row[parcelNumber])
+            .filter(value => value != null && String(value).trim())
+            .map(value => String(value).trim());
+          return {
+            source: { layerId: layer.id, field: parcelNumber },
+            values,
+          };
+        }));
+
+        if (!active) return;
+        const optionsByValue = new Map();
+        valuesByLayer.forEach(({ source, values }) => {
+          values.forEach(value => {
+            if (!optionsByValue.has(value)) {
+              optionsByValue.set(value, {
+                value,
+                label: value,
+                sources: [],
+              });
+            }
+            const option = optionsByValue.get(value);
+            if (!option.sources.some(item => item.layerId === source.layerId)) {
+              option.sources.push(source);
+            }
+          });
+        });
+        setParcelOptions([...optionsByValue.values()]
+          .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })));
+      } catch (err) {
+        if (active) setError(err.message);
+      } finally {
+        if (active) setParcelLoading(false);
+      }
+    }
+
+    loadParcelOptions();
+    return () => {
+      active = false;
+    };
+  }, [
+    viewBy,
+    selectedMauzasKey,
+    parcelLayerKey,
+    mauzaLayerKey,
+    onParcelSelectionChange,
+  ]);
+
   function toggleOption(option, multiple, selected, setSelected) {
     if (!multiple) {
       setSelected([option]);
@@ -459,6 +679,9 @@ export default function LandFilters({
     setMauzas([]);
     setSelectedTehsils([]);
     setSelectedMauzas([]);
+    setViewBy('');
+    setSelectedParcel(null);
+    onParcelSelectionChange?.(null);
     onTehsilSelectionChange?.([]);
     onMauzaSelectionChange?.([]);
     onSelectionChange(updated);
@@ -470,6 +693,9 @@ export default function LandFilters({
 
     setSelectedTehsils(updated);
     setSelectedMauzas([]);
+    setViewBy('');
+    setSelectedParcel(null);
+    onParcelSelectionChange?.(null);
     onTehsilSelectionChange?.(updated);
     onMauzaSelectionChange?.([]);
   }
@@ -480,6 +706,13 @@ export default function LandFilters({
       : [...selectedMauzas, option];
 
     setSelectedMauzas(updated);
+    setSelectedParcel(null);
+    onParcelSelectionChange?.(null);
+    if (!updated.length) {
+      setViewBy('');
+    } else if (!viewBy) {
+      setViewBy('khasra');
+    }
     onMauzaSelectionChange?.(updated);
   }
 
@@ -552,19 +785,64 @@ export default function LandFilters({
         }
       />
 
-      <FilterDropdown
-        id="land-view-by"
-        label="View By"
-        translation="انتخاب کریں"
-        options={viewOptions}
-        selected={viewBy}
-        multiple={false}
-        open={openDropdown === 'viewBy'}
-        onToggle={() => openFilter('viewBy')}
-        onSelect={option =>
-          toggleOption(option, false, viewBy, setViewBy)
-        }
-      />
+      {selectedMauzas.length > 0 && (
+        <>
+          <div className="w-[124px] shrink-0">
+            <label
+              className="mb-0.5 block truncate text-[9px] leading-3 text-slate-500"
+              htmlFor="land-view-by"
+            >
+              View By — انتخاب کریں
+            </label>
+            <Select
+              inputId="land-view-by"
+              aria-label="View By"
+              options={viewOptions}
+              value={viewOptions.find(option => option.value === viewBy) || null}
+              onMenuOpen={() => setOpenDropdown('')}
+              onChange={option => {
+                setViewBy(option?.value || '');
+                setSelectedParcel(null);
+                onParcelSelectionChange?.(null);
+              }}
+              placeholder="Select"
+              styles={selectStyles}
+              menuPortalTarget={typeof document === 'undefined' ? null : document.body}
+              menuPosition="fixed"
+            />
+          </div>
+          {viewBy && (
+            <div className="w-[150px] shrink-0">
+              <label
+                className="mb-0.5 block truncate text-[9px] leading-3 text-slate-500"
+                htmlFor="land-parcel-number"
+              >
+                {parcelTypes[viewBy].label}
+              </label>
+              <Select
+                inputId="land-parcel-number"
+                aria-label={parcelTypes[viewBy].label}
+                options={parcelOptions}
+                value={selectedParcel}
+                onChange={option => {
+                  setSelectedParcel(option);
+                  onParcelSelectionChange?.(
+                    option ? { ...option, viewBy } : null
+                  );
+                }}
+                onMenuOpen={() => setOpenDropdown('')}
+                placeholder="Select"
+                isClearable
+                isLoading={parcelLoading}
+                noOptionsMessage={() => error || 'No matching numbers available.'}
+                styles={selectStyles}
+                menuPortalTarget={typeof document === 'undefined' ? null : document.body}
+                menuPosition="fixed"
+              />
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

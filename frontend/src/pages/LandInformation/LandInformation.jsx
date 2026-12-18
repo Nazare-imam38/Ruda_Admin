@@ -10,6 +10,7 @@ import LandSubHeader from './components/LandSubHeader';
 import LayerManager from './components/LayerManager';
 import LeftToolbar from './components/LeftToolbar';
 import BoundaryAttributeTable from './components/AdministrativeBoundaries/BoundaryAttributeTable';
+import { matchesVerificationStatus } from './components/AdministrativeBoundaries/boundaryStatus';
 
 const LAND_MAP_CENTER = [69.3, 31.2];
 const boundaryDataCache = new Map();
@@ -27,6 +28,13 @@ function findNamedFeatures(geojson, name, kind) {
       String(value ?? '').trim().toLowerCase() === expectedName;
     return nameFields.some(matchesName);
   });
+}
+
+function findParcelFeatures(geojson, field, value) {
+  const expectedValue = String(value ?? '').trim().toLowerCase();
+  return (geojson?.features || []).filter(feature =>
+    String(feature.properties?.[field] ?? '').trim().toLowerCase() === expectedValue
+  );
 }
 
 function calculateBounds(feature) {
@@ -94,6 +102,8 @@ export default function LandInformation() {
   const [selectedDistricts, setSelectedDistricts] = useState([]);
   const [selectedTehsils, setSelectedTehsils] = useState([]);
   const [selectedMauzas, setSelectedMauzas] = useState([]);
+  const [selectedParcel, setSelectedParcel] = useState(null);
+  const [parcelOverlay, setParcelOverlay] = useState(null);
   const [boundaryReady, setBoundaryReady] = useState({
     district: false,
     tehsil: false,
@@ -134,20 +144,24 @@ export default function LandInformation() {
       .then(list => {
         if (!active) return;
 
-        const districtLayers = list.filter(item =>
+        const initialLayers = list.map(layer =>
+          /mauza/i.test(layer.name)
+            ? { ...layer, is_visible: false }
+            : layer
+        );
+        const districtLayers = initialLayers.filter(item =>
           item.name.toLowerCase().includes('district')
         );
-        const tehsilLayers = list.filter(item =>
+        const tehsilLayers = initialLayers.filter(item =>
           item.name.toLowerCase().includes('tehsil')
         );
         originalBoundaryLayers.current = new Map(
-          list.map(layer => [layer.id, {
-            is_visible: layer.is_visible,
+          initialLayers.map(layer => [layer.id, {
             style: layer.style,
             preview_geojson: layer.preview_geojson,
           }])
         );
-        setLayers(list);
+        setLayers(initialLayers);
         prepareBoundary(districtLayers, 'district');
         prepareBoundary(tehsilLayers, 'tehsil');
       })
@@ -176,7 +190,11 @@ export default function LandInformation() {
       setLayers(current => current.map(item => {
         const original = originalBoundaryLayers.current.get(item.id);
         return districtLayerIds.has(item.id) && original
-          ? { ...item, ...original }
+          ? {
+              ...item,
+              style: original.style,
+              preview_geojson: original.preview_geojson,
+            }
           : item;
       }));
       setError('');
@@ -239,7 +257,6 @@ export default function LandInformation() {
             const features = featuresByLayer.get(item.id);
             return {
               ...item,
-              is_visible: features.length > 0,
               style: {
                 ...original?.style,
                 color: '#d99000',
@@ -282,7 +299,11 @@ export default function LandInformation() {
       setLayers(current => current.map(item => {
         const original = originalBoundaryLayers.current.get(item.id);
         return tehsilLayerIds.has(item.id) && original
-          ? { ...item, ...original }
+          ? {
+              ...item,
+              style: original.style,
+              preview_geojson: original.preview_geojson,
+            }
           : item;
       }));
       setZoomTarget(selectedDistricts.length ? districtZoomTarget.current : null);
@@ -344,7 +365,6 @@ export default function LandInformation() {
             const features = featuresByLayer.get(item.id);
             return {
               ...item,
-              is_visible: features.length > 0,
               style: {
                 ...original?.style,
                 color: '#087f68',
@@ -386,7 +406,11 @@ export default function LandInformation() {
       setLayers(current => current.map(item => {
         const original = originalBoundaryLayers.current.get(item.id);
         return mauzaLayerIds.has(item.id) && original
-          ? { ...item, ...original }
+          ? {
+              ...item,
+              style: original.style,
+              preview_geojson: original.preview_geojson,
+            }
           : item;
       }));
       return undefined;
@@ -447,7 +471,6 @@ export default function LandInformation() {
             const features = featuresByLayer.get(item.id);
             return {
               ...item,
-              is_visible: features.length > 0,
               style: {
                 ...original?.style,
                 color: original?.style?.color || '#9a7b27',
@@ -477,10 +500,108 @@ export default function LandInformation() {
     };
   }, [selectedMauzas, selectedTehsils.length, layers.length]);
 
+  useEffect(() => {
+    if (!selectedParcel) {
+      setParcelOverlay(null);
+      return undefined;
+    }
+
+    let active = true;
+
+    async function showSelectedParcel() {
+      try {
+        setParcelOverlay(null);
+        setError('');
+        const mauzaLayers = layers.filter(layer => /mauza/i.test(layer.name));
+        if (!mauzaLayers.length) {
+          throw new Error('Mauza GIS layer was not found.');
+        }
+
+        const mauzaData = await Promise.all(mauzaLayers.map(async layer => ({
+          layer,
+          geojson: await loadBoundaryData(layer),
+        })));
+        if (!active) return;
+
+        const selectedMauzaFeatures = mauzaData.flatMap(({ geojson }) =>
+          selectedMauzas.flatMap(name => findNamedFeatures(geojson, name, 'mauza'))
+        );
+        const mauzaBounds = selectedMauzaFeatures
+          .map(calculateBounds)
+          .filter(Boolean);
+        if (!mauzaBounds.length) {
+          throw new Error('Could not locate the selected Mauza boundary.');
+        }
+
+        const mauzaBbox = [
+          Math.min(...mauzaBounds.map(bound => bound[0])),
+          Math.min(...mauzaBounds.map(bound => bound[1])),
+          Math.max(...mauzaBounds.map(bound => bound[2])),
+          Math.max(...mauzaBounds.map(bound => bound[3])),
+        ];
+        const sourceLayers = selectedParcel.sources.map(source => {
+          const layer = layers.find(item =>
+            String(item.id) === String(source.layerId)
+          );
+          if (!layer) {
+            throw new Error('The selected parcel boundary layer is no longer available.');
+          }
+          return { layer, field: source.field };
+        });
+        const parcelData = await Promise.all(sourceLayers.map(async source => ({
+          ...source,
+          geojson: await api.geojson(source.layer.id, mauzaBbox.join(',')),
+        })));
+        if (!active) return;
+
+        const featuresByLayer = new Map();
+        parcelData.forEach(({ layer, field, geojson }) => {
+          const features = findParcelFeatures(geojson, field, selectedParcel.value);
+          if (features.length) featuresByLayer.set(layer.id, features);
+        });
+        const matchedFeatures = [...featuresByLayer.values()].flat();
+        if (!matchedFeatures.length) {
+          throw new Error(
+            `Could not find ${selectedParcel.viewBy} ${selectedParcel.value} in the selected Mauza.`
+          );
+        }
+
+        const parcelBounds = matchedFeatures.map(calculateBounds).filter(Boolean);
+        if (!parcelBounds.length) {
+          throw new Error('Could not calculate the selected parcel boundary.');
+        }
+        setParcelOverlay({ featuresByLayer });
+        setZoomTarget({
+          bbox: [
+            Math.min(...parcelBounds.map(bound => bound[0])),
+            Math.min(...parcelBounds.map(bound => bound[1])),
+            Math.max(...parcelBounds.map(bound => bound[2])),
+            Math.max(...parcelBounds.map(bound => bound[3])),
+          ],
+          padding: 36,
+          maxZoom: 17,
+          duration: 250,
+          token: Date.now(),
+        });
+      } catch (err) {
+        if (active) {
+          setParcelOverlay(null);
+          setError(err.message);
+        }
+      }
+    }
+
+    showSelectedParcel();
+    return () => {
+      active = false;
+    };
+  }, [selectedParcel, selectedMauzas, layers.length]);
+
   function updateDistrictSelection(districts) {
     setSelectedDistricts(districts);
     setSelectedTehsils([]);
     setSelectedMauzas([]);
+    setSelectedParcel(null);
   }
 
   function updateLayer(layerId, updates) {
@@ -521,6 +642,35 @@ export default function LandInformation() {
     ...Object.fromEntries(mauzaLayers.map(layer => [layer.id, selectedMauzas])),
   };
   const attributeLayer = layers.find(layer => layer.id === attributeLayerId);
+  const selectedBoundaryLayerIds = new Set([
+    ...(selectedDistricts.length ? districtLayers.map(layer => layer.id) : []),
+    ...(selectedTehsils.length ? tehsilLayers.map(layer => layer.id) : []),
+    ...(selectedMauzas.length ? mauzaLayers.map(layer => layer.id) : []),
+  ]);
+  const mapLayers = layers
+    .filter(layer => matchesVerificationStatus(layer, verificationStatus))
+    .map(layer => {
+      const parcelFeatures = parcelOverlay?.featuresByLayer.get(layer.id);
+      if (parcelFeatures) {
+        return {
+          ...layer,
+          is_visible: true,
+          style: {
+            ...layer.style,
+            fill_opacity: 0.04,
+            line_width: 3,
+            layer_opacity: 1,
+          },
+          preview_geojson: {
+            type: 'FeatureCollection',
+            features: parcelFeatures,
+          },
+        };
+      }
+      return selectedBoundaryLayerIds.has(layer.id)
+        ? { ...layer, is_visible: true }
+        : layer;
+    });
 
   return (
     <div className="flex h-dvh min-h-0 w-full flex-col overflow-hidden bg-[#e6ece7] text-slate-100">
@@ -529,7 +679,7 @@ export default function LandInformation() {
       <div className="relative min-h-0 flex-1">
         <main className="absolute inset-0">
           <MapPanel
-            layers={layers}
+            layers={mapLayers}
             selectedLayer={null}
             onOpenAttributes={() => {}}
             zoomTarget={zoomTarget}
@@ -550,12 +700,17 @@ export default function LandInformation() {
               onSelectionChange={updateDistrictSelection}
               onTehsilSelectionChange={setSelectedTehsils}
               onMauzaSelectionChange={setSelectedMauzas}
+              onParcelSelectionChange={setSelectedParcel}
             />
           </div>
 
           <LeftToolbar
             activeTool={activeTool}
             onToolChange={tool => {
+              if (tool === 'upload') {
+                window.location.assign('/');
+                return;
+              }
               setActiveTool(tool);
               setLayerManagerOpen(tool === 'layers' ? open => !open : true);
               if (tool === 'mauza') {
@@ -597,7 +752,10 @@ export default function LandInformation() {
               onClose={() => setLayerManagerOpen(false)}
               onLayerChange={updateLayer}
               verificationStatus={verificationStatus}
-              onVerificationStatusChange={setVerificationStatus}
+              onVerificationStatusChange={status => {
+                setVerificationStatus(status);
+                setAttributeLayerId(null);
+              }}
               selectedNamesByLayer={selectedNamesByLayer}
               onOpenAttributes={openLayerAttributes}
             />
