@@ -94,7 +94,7 @@ function FilterDropdown({
       : `${selected.length} selected`;
 
   return (
-    <div className="relative w-[122px] shrink-0 max-sm:w-[calc(50%-0.375rem)]">
+    <div className="relative w-[132px] shrink-0 max-[1100px]:w-auto max-[1100px]:min-w-0 max-[1100px]:flex-1 max-sm:w-[calc(50%-0.375rem)] max-sm:shrink-0">
       <button
         type="button"
         className="flex h-[43px] w-full items-center justify-between rounded-lg border border-slate-300 bg-white px-2.5 text-left text-slate-700 shadow-sm outline-none transition hover:border-emerald-500 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 disabled:cursor-not-allowed disabled:opacity-70"
@@ -171,6 +171,7 @@ export default function LandFilters({
   tehsilBoundaryReady,
   onSelectionChange,
   onTehsilSelectionChange,
+  onMauzaSelectionChange,
 }) {
   const [districts, setDistricts] = useState([]);
   const [tehsils, setTehsils] = useState([]);
@@ -182,23 +183,34 @@ export default function LandFilters({
   const [selectedMauzas, setSelectedMauzas] = useState([]);
   const [viewBy, setViewBy] = useState([]);
 
-  const districtLayer = layers.find(layer =>
+  const districtLayers = layers.filter(layer =>
     /district/i.test(layer.name)
   );
 
-  const tehsilLayer = layers.find(layer =>
+  const tehsilLayers = layers.filter(layer =>
     /tehsil/i.test(layer.name)
   );
 
-  const mauzaLayer = layers.find(layer =>
+  const mauzaLayers = layers.filter(layer =>
     /mauza/i.test(layer.name)
   );
-
-  const relationship = tehsilLayer?.relationship || {};
+  const districtLayerKey = JSON.stringify(districtLayers.map(layer => layer.id));
+  const tehsilLayerKey = JSON.stringify(tehsilLayers.map(layer => [
+    layer.id,
+    layer.relationship?.parent_layer_id,
+    layer.relationship?.parent_field,
+    layer.relationship?.child_field,
+  ]));
+  const mauzaLayerKey = JSON.stringify(mauzaLayers.map(layer => [
+    layer.id,
+    layer.relationship?.parent_layer_id,
+    layer.relationship?.parent_field,
+    layer.relationship?.child_field,
+  ]));
 
   // Load District names from the District attribute table.
   useEffect(() => {
-    if (!districtLayer) {
+    if (!districtLayers.length) {
       setDistricts([]);
       return undefined;
     }
@@ -210,13 +222,11 @@ export default function LandFilters({
         setLoadingKey('district');
         setError('');
 
-        if (tehsilLayer) {
-          loadLayerData(tehsilLayer).catch(err => {
-            if (active) setError(err.message);
-          });
-        }
-
-        const names = await loadLayerNames(districtLayer, 'district');
+        const namesByLayer = await Promise.all(
+          districtLayers.map(layer => loadLayerNames(layer, 'district'))
+        );
+        const names = [...new Set(namesByLayer.flat())]
+          .sort((a, b) => a.localeCompare(b));
 
         if (active) setDistricts(names);
       } catch (err) {
@@ -231,7 +241,7 @@ export default function LandFilters({
     return () => {
       active = false;
     };
-  }, [districtLayer?.id, tehsilLayer?.id]);
+  }, [districtLayerKey]);
 
   // Load only Tehsils belonging to the selected Districts.
   useEffect(() => {
@@ -246,24 +256,8 @@ export default function LandFilters({
         return;
       }
 
-      if (!districtLayer || !tehsilLayer) {
+      if (!districtLayers.length || !tehsilLayers.length) {
         setError('District or Tehsil layer was not found.');
-        return;
-      }
-
-      const parentLayerId = relationship.parent_layer_id;
-      const parentField = relationship.parent_field;
-      const childField = relationship.child_field;
-
-      if (
-        !parentLayerId ||
-        !parentField ||
-        !childField ||
-        String(parentLayerId) !== String(districtLayer.id)
-      ) {
-        setError(
-          'Please configure the Tehsil relationship with the District layer in Layer Settings.'
-        );
         return;
       }
 
@@ -271,56 +265,58 @@ export default function LandFilters({
         setLoadingKey('tehsil');
         setError('');
 
-        const [districtData, tehsilData] = await Promise.all([
-          loadLayerData(districtLayer),
-          loadLayerData(tehsilLayer),
-        ]);
+        const namesByLayer = await Promise.all(tehsilLayers.map(async layer => {
+          const relationship = layer.relationship || {};
+          const parentLayer = districtLayers.find(
+            item => String(item.id) === String(relationship.parent_layer_id)
+          );
+          const { parent_field: parentField, child_field: childField } = relationship;
+
+          if (!parentLayer || !parentField || !childField) {
+            throw new Error(
+              `Please configure the Tehsil relationship for ${layer.name} with a District layer in Layer Settings.`
+            );
+          }
+
+          const [districtData, tehsilData] = await Promise.all([
+            loadLayerData(parentLayer),
+            loadLayerData(layer),
+          ]);
+          const districtNameField = nameField(districtData.fields, 'district');
+          const tehsilNameField = nameField(tehsilData.fields, 'tehsil');
+
+          if (
+            !districtNameField ||
+            !tehsilNameField ||
+            !districtData.fields.includes(parentField) ||
+            !tehsilData.fields.includes(childField)
+          ) {
+            throw new Error(
+              'A required relationship or name field was not found in the attribute tables.'
+            );
+          }
+
+          const selectedDistrictIds = new Set(
+            districtData.rows
+              .filter(row =>
+                selectedDistricts.some(
+                  name => normalize(name) === normalize(row[districtNameField])
+                )
+              )
+              .map(row => normalize(row[parentField]))
+              .filter(Boolean)
+          );
+
+          return tehsilData.rows
+            .filter(row => selectedDistrictIds.has(normalize(row[childField])))
+            .map(row => row[tehsilNameField])
+            .filter(value => value != null && String(value).trim())
+            .map(value => String(value).trim());
+        }));
 
         if (!active) return;
 
-        const districtNameField = nameField(
-          districtData.fields,
-          'district'
-        );
-
-        const tehsilNameField = nameField(
-          tehsilData.fields,
-          'tehsil'
-        );
-
-        if (
-          !districtNameField ||
-          !tehsilNameField ||
-          !districtData.fields.includes(parentField) ||
-          !tehsilData.fields.includes(childField)
-        ) {
-          throw new Error(
-            'A required relationship or name field was not found in the attribute tables.'
-          );
-        }
-
-        // Find the IDs of the selected District names.
-        const selectedDistrictIds = new Set(
-          districtData.rows
-            .filter(row =>
-              selectedDistricts.some(
-                name => normalize(name) === normalize(row[districtNameField])
-              )
-            )
-            .map(row => normalize(row[parentField]))
-            .filter(Boolean)
-        );
-
-        // Match Tehsil.DISTRICT_I against District.ID.
-        const matchingTehsils = tehsilData.rows
-          .filter(row =>
-            selectedDistrictIds.has(normalize(row[childField]))
-          )
-          .map(row => row[tehsilNameField])
-          .filter(value => value != null && String(value).trim())
-          .map(value => String(value).trim());
-
-        const uniqueTehsils = [...new Set(matchingTehsils)]
+        const uniqueTehsils = [...new Set(namesByLayer.flat())]
           .sort((a, b) => a.localeCompare(b));
 
         if (active) {
@@ -340,11 +336,104 @@ export default function LandFilters({
     };
   }, [
     selectedDistricts,
-    districtLayer?.id,
-    tehsilLayer?.id,
-    relationship.parent_layer_id,
-    relationship.parent_field,
-    relationship.child_field,
+    districtLayerKey,
+    tehsilLayerKey,
+  ]);
+
+  // Load Mauzas only when their parent Tehsil has been selected.
+  useEffect(() => {
+    let active = true;
+
+    async function loadRelatedMauzas() {
+      setMauzas([]);
+      setSelectedMauzas([]);
+
+      if (!selectedDistricts.length || !selectedTehsils.length) {
+        setError('');
+        return;
+      }
+
+      if (!tehsilLayers.length || !mauzaLayers.length) {
+        setError('Tehsil or Mauza layer was not found.');
+        return;
+      }
+
+      try {
+        setLoadingKey('mauza');
+        setError('');
+
+        const namesByLayer = await Promise.all(mauzaLayers.map(async layer => {
+          const relationship = layer.relationship || {};
+          const parentLayer = tehsilLayers.find(
+            item => String(item.id) === String(relationship.parent_layer_id)
+          );
+          const { parent_field: parentField, child_field: childField } = relationship;
+
+          if (!parentLayer || !parentField || !childField) {
+            throw new Error(
+              `Please configure the Mauza relationship for ${layer.name} with a Tehsil layer in Layer Settings.`
+            );
+          }
+
+          const [tehsilData, mauzaData] = await Promise.all([
+            loadLayerData(parentLayer),
+            loadLayerData(layer),
+          ]);
+          const tehsilNameField = nameField(tehsilData.fields, 'tehsil');
+          const mauzaNameField = nameField(mauzaData.fields, 'mauza');
+
+          if (
+            !tehsilNameField ||
+            !mauzaNameField ||
+            !tehsilData.fields.includes(parentField) ||
+            !mauzaData.fields.includes(childField)
+          ) {
+            throw new Error(
+              'A required Tehsil name or Mauza relationship field was not found in the attribute tables.'
+            );
+          }
+
+          const selectedTehsilIds = new Set(
+            tehsilData.rows
+              .filter(row =>
+                selectedTehsils.some(
+                  name => normalize(name) === normalize(row[tehsilNameField])
+                )
+              )
+              .map(row => normalize(row[parentField]))
+              .filter(Boolean)
+          );
+
+          return mauzaData.rows
+            .filter(row => selectedTehsilIds.has(normalize(row[childField])))
+            .map(row => row[mauzaNameField])
+            .filter(value => value != null && String(value).trim())
+            .map(value => String(value).trim());
+        }));
+
+        if (!active) return;
+
+        if (active) {
+          setMauzas([...new Set(namesByLayer.flat())].sort((a, b) => a.localeCompare(b)));
+        }
+      } catch (err) {
+        if (active) setError(err.message);
+      } finally {
+        if (active) setLoadingKey('');
+      }
+    }
+
+    loadRelatedMauzas();
+
+    return () => {
+      active = false;
+    };
+  }, [
+    selectedDistricts,
+    selectedTehsils,
+    districtLayerKey,
+    tehsilLayerKey,
+    mauzaLayerKey,
   ]);
 
   function toggleOption(option, multiple, selected, setSelected) {
@@ -366,42 +455,43 @@ export default function LandFilters({
       ? selectedDistricts.filter(value => value !== option)
       : [...selectedDistricts, option];
 
+    setTehsils([]);
+    setMauzas([]);
+    setSelectedTehsils([]);
+    setSelectedMauzas([]);
+    onTehsilSelectionChange?.([]);
+    onMauzaSelectionChange?.([]);
     onSelectionChange(updated);
   }
-function updateTehsil(option) {
-  const updated = selectedTehsils.includes(option)
-    ? selectedTehsils.filter(value => value !== option)
-    : [...selectedTehsils, option];
+  function updateTehsil(option) {
+    const updated = selectedTehsils.includes(option)
+      ? selectedTehsils.filter(value => value !== option)
+      : [...selectedTehsils, option];
 
-  setSelectedTehsils(updated);
-  onTehsilSelectionChange?.(updated);
-}
+    setSelectedTehsils(updated);
+    setSelectedMauzas([]);
+    onTehsilSelectionChange?.(updated);
+    onMauzaSelectionChange?.([]);
+  }
+
+  function updateMauza(option) {
+    const updated = selectedMauzas.includes(option)
+      ? selectedMauzas.filter(value => value !== option)
+      : [...selectedMauzas, option];
+
+    setSelectedMauzas(updated);
+    onMauzaSelectionChange?.(updated);
+  }
+
   async function openFilter(key) {
     const nextOpen = openDropdown === key ? '' : key;
     setOpenDropdown(nextOpen);
 
-    if (!nextOpen || key !== 'mauza' || mauzas.length) return;
-
-    if (!mauzaLayer) {
-      setError('Mauza layer was not found.');
-      return;
-    }
-
-    try {
-      setLoadingKey('mauza');
-      setError('');
-
-      const options = await loadLayerNames(mauzaLayer, 'mauza');
-      setMauzas(options);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoadingKey('');
-    }
+    if (!nextOpen) setError('');
   }
 
   return (
-    <div className="flex items-center gap-2 rounded-xl bg-[#064536]/95 p-2 shadow-xl ring-1 ring-white/15 max-sm:w-[min(100%,520px)] max-sm:flex-wrap">
+    <div className="flex items-center gap-2 rounded-xl bg-[#064536]/95 p-2 shadow-xl ring-1 ring-white/15 max-[1100px]:w-full max-[1100px]:flex-wrap max-[1100px]:gap-1.5 max-[1100px]:p-1.5 max-sm:w-[min(100%,520px)] max-sm:flex-wrap">
       <FilterDropdown
         id="land-district"
         label="District"
@@ -445,12 +535,21 @@ function updateTehsil(option) {
         options={mauzas}
         selected={selectedMauzas}
         loading={loadingKey === 'mauza'}
+        disabled={
+          !selectedDistricts.length ||
+          !selectedTehsils.length ||
+          loadingKey === 'mauza'
+        }
         open={openDropdown === 'mauza'}
         onToggle={() => openFilter('mauza')}
-        onSelect={option =>
-          toggleOption(option, true, selectedMauzas, setSelectedMauzas)
+        onSelect={updateMauza}
+        emptyMessage={
+          !selectedDistricts.length
+            ? 'Select a District first.'
+            : !selectedTehsils.length
+              ? 'Select a Tehsil first.'
+              : error || 'No Mauzas found for this Tehsil.'
         }
-        emptyMessage={error || 'No mauza layer available.'}
       />
 
       <FilterDropdown

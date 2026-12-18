@@ -105,24 +105,28 @@ export default function LayerManager({
     ? sortedLayers.filter(layer => layer.geometry_type === 'Raster')
     : activeTool === 'boundaries'
       ? sortedLayers.filter(layer => /district|tehsil|mauza|boundary/i.test(layer.name))
+      : activeTool === 'mauza'
+        ? sortedLayers.filter(layer => /mauza/i.test(layer.name))
       : sortedLayers;
   const heading = activeTool === 'imagery'
     ? 'Map Imagery'
     : activeTool === 'boundaries'
       ? 'Administrative Boundaries'
+      : activeTool === 'mauza'
+        ? 'Mauza Boundary'
       : activeTool === 'tools'
         ? 'Map Tools'
         : 'Layer Manager';
 
   return (
     <aside
-      className="absolute left-[76px] top-6 z-20 flex max-h-[calc(100%-3rem)] w-[350px] max-w-[calc(100%-6rem)] flex-col overflow-hidden rounded-xl border border-emerald-800 bg-[#062d24]/[0.97] text-slate-100 shadow-2xl ring-1 ring-black/10 max-sm:left-[60px] max-sm:top-3 max-sm:max-h-[calc(100%-1.5rem)] max-sm:w-[min(350px,calc(100%-4.5rem))]"
+      className="absolute left-[60px] top-6 z-20 flex max-h-[calc(100%-3rem)] w-[310px] max-w-[calc(100%-5rem)] flex-col overflow-hidden rounded-xl border border-emerald-800 bg-[#062d24]/[0.97] text-slate-100 shadow-2xl ring-1 ring-black/10 max-sm:left-[60px] max-sm:top-[116px] max-sm:max-h-[calc(100%-8rem)] max-sm:w-[min(310px,calc(100%-4.5rem))]"
       aria-label="Layer manager"
     >
-      <div className="flex h-[56px] shrink-0 items-center justify-between border-b border-emerald-900 px-4">
+      <div className="flex h-[48px] shrink-0 items-center justify-between border-b border-emerald-900 px-3.5">
         <div className="flex items-center gap-2.5">
-          <Layers3 size={19} className="text-emerald-200" />
-          <h2 className="text-base font-bold uppercase tracking-wide">{heading}</h2>
+          <Layers3 size={18} className="text-emerald-200" />
+          <h2 className="text-sm font-bold uppercase tracking-wide">{heading}</h2>
         </div>
         <button
           type="button"
@@ -134,9 +138,11 @@ export default function LayerManager({
         </button>
       </div>
 
-      {activeTool === 'layers' || activeTool === 'boundaries' ? (
+      {activeTool === 'layers' || activeTool === 'boundaries' || activeTool === 'mauza' ? (
         <AdministrativeBoundaryList
-          layers={layers}
+          layers={activeTool === 'mauza'
+            ? layers.filter(layer => /mauza/i.test(layer.name))
+            : layers}
           loading={loading}
           expanded={expanded}
           onToggleExpanded={() => setExpanded(value => !value)}

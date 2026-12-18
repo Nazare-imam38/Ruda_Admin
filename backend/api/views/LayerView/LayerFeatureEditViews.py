@@ -94,9 +94,12 @@ class FeatureUpdateView(APIView):
                     if not updated:
                         return error("Feature not found.", 404)
 
+                layer.save(update_fields=["updated_at"])
+
             return Response({
                 "message": "Feature updated successfully.",
                 "id": updated[0],
+                "updated_at": layer.updated_at,
             })
 
         except Exception:

@@ -14,7 +14,7 @@ from api.physical_tables import (
 )
 
 from ..common import error, MAX_MAP_FEATURES
-
+from .LayerEditableViews import ensure_editable_layer
 
 class FeaturesView(APIView):
     def get(self, request, layer_id):
@@ -109,6 +109,7 @@ class FeaturesView(APIView):
         })
 
 
+
 class AttributesView(APIView):
     def get(self, request, layer_id):
         layer = get_object_or_404(Layer, pk=layer_id)
@@ -121,22 +122,12 @@ class AttributesView(APIView):
 
         try:
             page = int(request.query_params.get("page", "1"))
-            page_size = int(
-                request.query_params.get("page_size", "25")
-            )
+            page_size = int(request.query_params.get("page_size", "25"))
         except ValueError:
             return error("Page and page_size must be integers.")
 
         if page < 1 or not 1 <= page_size <= 200:
-            return error(
-                "Page must be positive and page_size must be 1-200."
-            )
-
-        fields = [
-            field
-            for field in layer.attribute_fields
-            if field in layer.field_names
-        ]
+            return error("Page must be positive and page_size must be 1-200.")
 
         if not layer.show_attributes:
             return Response({
@@ -149,35 +140,22 @@ class AttributesView(APIView):
                 "disabled": True,
             })
 
+        # Create an editable PostGIS copy for WFS layers, only once.
         if not layer.table_name and layer.publication.get("kind") == "wfs":
-            try:
-                result = GeoServer().features(
-                    layer.publication,
-                    count=page_size,
-                    start=(page - 1) * page_size,
-                )
+            layer = ensure_editable_layer(layer)
 
-                records = [
-                    {
-                        **{
-                            field: item.get("properties", {}).get(field)
-                            for field in fields
-                        },
-                        "_row_id": item.get("id", i),
-                    }
-                    for i, item in enumerate(result["features"])
-                ]
+        fields = [
+            field
+            for field in layer.attribute_fields
+            if field in layer.field_names
+        ]
 
-            except PublishError as exc:
-                return error(exc, 502)
-
-        else:
-            records = get_attribute_rows(
-                layer,
-                fields,
-                (page - 1) * page_size,
-                page_size,
-            )
+        records = get_attribute_rows(
+            layer,
+            fields,
+            (page - 1) * page_size,
+            page_size,
+        )
 
         return Response({
             "fields": fields,
