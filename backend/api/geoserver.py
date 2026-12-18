@@ -1,6 +1,8 @@
 """File-based GeoServer publishing for the local lab. Server credentials never reach React."""
 import io
+import logging
 import os
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import zipfile
 from uuid import uuid4
@@ -9,8 +11,38 @@ import requests
 from .importer import get_archive_files
 
 
+logger = logging.getLogger(__name__)
+
+
 class PublishError(ValueError):
     pass
+
+
+def _geoserver_failure_hint(method, path, status, response_body):
+    """Classify GeoServer errors without exposing its filesystem or credentials."""
+    body = (response_body or '').lower()[:12000]
+    if status == 400 and '/external.geotiff' in path:
+        if any(token in body for token in (
+            'failed to locate the input file', 'file not found', 'no such file',
+            'does not exist', 'not found', 'cannot find', 'could not find',
+            'access denied', 'permission denied', 'not permitted',
+        )):
+            return ('GeoServer cannot access the external GeoTIFF path. '
+                    'Confirm the raster path as seen by GeoServer, the service account read permissions, '
+                    'and GEOSERVER_RASTER_SHARED_ROOT if GeoServer uses a different filesystem root.')
+        if any(token in body for token in (
+            'unable to acquire', 'could not acquire', 'no reader', 'cannot read',
+            'unsupported format', 'reader for',
+        )):
+            return ('GeoServer could not open the raster reader. Check its GeoTIFF/GDAL support, '
+                    'file permissions, and the GeoServer logs.')
+        return ('GeoServer rejected the external GeoTIFF reference. Confirm the raster path '
+                'is accessible from GeoServer and check the GeoServer log for the specific reason.')
+    if status in (401, 403):
+        return 'Check GeoServer REST credentials and workspace permissions.'
+    if status == 409:
+        return 'A GeoServer resource may already exist with this name; inspect the workspace catalog.'
+    return 'Check GeoServer logs and permissions.'
 
 
 def store_id():
@@ -28,6 +60,35 @@ def canonical_zip(data, stem):
         if '.cpg' not in parts:
             archive.writestr(stem + '.cpg', b'UTF-8')
     return target.getvalue()
+
+
+def _external_raster_reference(prepared, storage_root, mapped_root=''):
+    """Build the GeoServer-visible *filesystem path*, not a file:// URI.
+
+    GeoServer 3.0.2 on Windows successfully accepts an absolute path like
+    E:\\GISAutomation\\raster_data\\published_rasters\\file.tif via external.geotiff,
+    while file:///E:/... produced HTTP 400 (Failed to locate input file).
+    The mapping is explicit for installations where GeoServer and Django have
+    different filesystem roots; only paths below RASTER_STORAGE_ROOT qualify.
+    """
+    try:
+        relative = prepared.relative_to(storage_root)
+    except ValueError as exc:
+        raise PublishError('Raster is outside the configured archive root.') from exc
+    if not mapped_root:
+        return str(prepared)
+    if re.fullmatch(r'[A-Za-z]:[\\/].*', mapped_root):
+        return str(PureWindowsPath(mapped_root).joinpath(*relative.parts))
+    if mapped_root.startswith('/'):
+        return str(PurePosixPath(mapped_root).joinpath(*relative.parts))
+    raise PublishError('GEOSERVER_RASTER_SHARED_ROOT must be an absolute path.')
+
+
+def _stream_fallback_enabled():
+    """Never transfer multi-GiB rasters again unless an operator opts in."""
+    return os.environ.get('GEOSERVER_RASTER_TRANSFER_FALLBACK', '').strip().lower() in {
+        '1', 'true', 'yes', 'on'
+    }
 
 
 class GeoServer:
@@ -49,8 +110,27 @@ class GeoServer:
         except requests.RequestException as exc:
             raise PublishError('GeoServer connection failed or timed out. Check URL, service and network.') from exc
         if response.status_code not in allowed:
-            # Do not expose credential-bearing upstream diagnostics or server paths.
-            raise PublishError(f'GeoServer {method} failed (HTTP {response.status_code}). Check GeoServer logs and permissions.')
+            # GeoServer sometimes returns HTML containing full local paths and settings.
+            # Classify its response instead of passing unsafe raw body to the browser.
+            hint = _geoserver_failure_hint(method, path, response.status_code, response.text)
+            logger.warning('GeoServer REST failure: method=%s endpoint=%s status=%s classification=%s',
+                           method, path.rsplit('/', 1)[-1].split('?')[0], response.status_code, hint)
+            exc = PublishError(f'GeoServer {method} failed (HTTP {response.status_code}). {hint}')
+            # HTTP 400 on an external GeoTIFF can mean either inaccessible path
+            # or malformed imagery. Retry only for path errors, not reader errors.
+            body = response.text.lower()[:12000]
+            path_errors = ('failed to locate the input file', 'file not found',
+                           'no such file', 'does not exist', 'cannot find',
+                           'could not find', 'access denied', 'permission denied',
+                           'not permitted', 'not found')
+            exc.external_path_failure = (method == 'PUT' and response.status_code == 400
+                                         and '/external.geotiff' in path
+                                         and (any(token in body for token in path_errors)
+                                              or not any(token in body for token in (
+                                                  'unable to acquire', 'could not acquire',
+                                                  'no reader', 'unsupported format',
+                                                  'reader for', 'cannot read'))))
+            raise exc
         return response
 
     def json(self, response):
@@ -73,7 +153,7 @@ class GeoServer:
 
     
     
-    def publish(self, kind, data, name=None, layer_name=None, title=None):
+    def publish(self, kind, data, name=None, layer_name=None, title=None, external_raster=False):
         self.workspace_ready()
 
         # Unique datastore name; keep it for safe resource management.
@@ -85,6 +165,11 @@ class GeoServer:
         if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,59}', layer_name):
             raise PublishError('Invalid GeoServer layer name.')
 
+        if kind not in ('wfs', 'wms'):
+            raise PublishError('Unsupported publication type.')
+        if not re.fullmatch(r'lab_[a-f0-9]{32}', name):
+            raise PublishError('Invalid managed GeoServer store name.')
+
         collection = 'datastores' if kind == 'wfs' else 'coveragestores'
         path = f'{self.ws}/{collection}/{name}'
 
@@ -94,6 +179,7 @@ class GeoServer:
             'store': name,
             'name': '',
             'collection': collection,
+            'external_raster': bool(kind == 'wms' and external_raster),
         }
 
         try:
@@ -112,18 +198,58 @@ class GeoServer:
                 entries = (response.get('featureTypes') or {}).get('featureType', [])
 
             elif kind == 'wms':
-                with open(data, 'rb') as stream:
-                    self.request(
-                        'PUT',
-                        path + '/file.geotiff',
-                        params={
-                            'configure': 'first',
-                            'coverageName': layer_name,
-                        },
-                        data=stream,
-                        headers={'Content-Type': 'image/tiff'},
-                        timeout=(8, 600),
+                if external_raster:
+                    # GeoServer's external.geotiff endpoint expects the file
+                    # path as seen by the GeoServer process. On Windows, do
+                    # NOT use Path.as_uri() / PureWindowsPath.as_uri():
+                    # GeoServer 3.0.2 returns 400 for file:///E:/... but 201
+                    # for E:\\... (confirmed against the local Windows service).
+                    prepared = Path(data).resolve(strict=True)
+                    from .raster_storage import archive_root
+                    gs_path = _external_raster_reference(
+                        prepared, archive_root(),
+                        os.environ.get('GEOSERVER_RASTER_SHARED_ROOT', '').strip(),
                     )
+                    publication['transfer_method'] = 'external'
+                    try:
+                        self.request(
+                            'PUT', path + '/external.geotiff',
+                            params={'configure': 'first', 'coverageName': layer_name},
+                            data=gs_path.encode('utf-8'),
+                            headers={'Content-Type': 'text/plain'},
+                            timeout=(8, 180),
+                        )
+                    except PublishError as exc:
+                        # Default: stop and report the failure. A streamed
+                        # GeoTIFF transfer can be many GiB, so it is an
+                        # explicitly enabled fallback, NOT an automatic retry.
+                        if not (_stream_fallback_enabled() and
+                                getattr(exc, 'external_path_failure', False)):
+                            raise
+                        if not self.discard(publication):
+                            raise PublishError(
+                                'GeoServer external publication failed and its partial store '
+                                'could not be removed safely; direct transfer was not started.'
+                            ) from exc
+                        with prepared.open('rb') as stream:
+                            self.request(
+                                'PUT', path + '/file.geotiff',
+                                params={'configure': 'first', 'coverageName': layer_name},
+                                data=stream,
+                                headers={'Content-Type': 'image/tiff'},
+                                timeout=(15, 7200),
+                            )
+                        publication['transfer_method'] = 'geoserver_stream'
+
+                else:
+                    # Backward-compatible path for smaller legacy uploads.
+                    with open(data, 'rb') as stream:
+                        self.request(
+                            'PUT', path + '/file.geotiff',
+                            params={'configure': 'first', 'coverageName': layer_name},
+                            data=stream, headers={'Content-Type': 'image/tiff'},
+                            timeout=(8, 1800),
+                        )
 
                 response = self.json(
                     self.request('GET', path + '/coverages.json')
@@ -136,21 +262,23 @@ class GeoServer:
             if isinstance(entries, dict):
                 entries = [entries]
 
-            matching = [
-                item for item in entries
-                if item.get('name') == layer_name
-            ]
+            # A shapefile data store may expose the ZIP's feature-type name or
+            # the store name, depending on GeoServer version/configuration.
+            # Store the actual single returned resource rather than assuming it
+            # matches the requested display name. Never attach to an unrelated
+            # resource if GeoServer returns several candidates.
+            if not isinstance(entries, list) or len(entries) != 1:
+                raise PublishError('GeoServer did not publish exactly one resource.')
+            actual_name = entries[0].get('name') if isinstance(entries[0], dict) else None
+            if not isinstance(actual_name, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,127}', actual_name):
+                raise PublishError('GeoServer returned an invalid resource name.')
 
-            if len(matching) != 1:
-                raise PublishError(
-                    'GeoServer did not create the expected named layer.'
-                )
-
-            # Update the published resource title to the user-facing layer name.
+            # Update the actual published resource's display title.
+            encoded_name = quote(actual_name, safe='')
             resource_path = (
-                f'{path}/featuretypes/{layer_name}.json'
+                f'{path}/featuretypes/{encoded_name}.json'
                 if kind == 'wfs'
-                else f'{path}/coverages/{layer_name}.json'
+                else f'{path}/coverages/{encoded_name}.json'
             )
 
             resource_key = 'featureType' if kind == 'wfs' else 'coverage'
@@ -165,7 +293,7 @@ class GeoServer:
                 },
             )
 
-            publication['name'] = matching[0]['name']
+            publication['name'] = actual_name
             return publication
 
         except Exception:
@@ -181,7 +309,7 @@ class GeoServer:
                 return False
             params = {'recurse': 'true'}
             if publication['collection'] == 'coveragestores':
-                params['purge'] = 'all'
+                params['purge'] = 'none'  # Never delete files in the project's external archive.
             self.request('DELETE', f'{self.ws}/{publication["collection"]}/{publication["store"]}', params=params, allowed=(200, 202, 204, 404))
             return True
         except (PublishError, KeyError):

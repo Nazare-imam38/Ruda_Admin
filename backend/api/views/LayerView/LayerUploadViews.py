@@ -8,6 +8,7 @@ from rest_framework.views import APIView
 from api import publishing
 from api.geoserver import PublishError
 from api.importer import ImportValidationError
+from api.raster_storage import is_raster_filename, raster_details
 
 from ..common import error, apply_settings, read_basic_metadata
 
@@ -44,6 +45,18 @@ def upload_layer(request):
                 409,
             )
 
+        upload = request.FILES.get("file")
+        raster_config = None
+        if upload and is_raster_filename(upload.name):
+            # Small legacy request; large files should use /api/raster-uploads/
+            # to avoid proxy upload limits and to process in a separate worker.
+            raster_config = raster_details(
+                project,
+                request.data.get("project_name"),
+                request.data.get("raster_type"),
+                request.data.get("capture_date", ""),
+            )
+            group = raster_config["group"]
         layer = Layer(
             name=name.strip(),
             group=group,
@@ -65,8 +78,9 @@ def upload_layer(request):
 
         publishing.publish_upload(
             layer,
-            request.FILES.get("file"),
+            upload,
             configure=lambda item: apply_settings(item, config),
+            raster_config=raster_config,
         )
 
         return Response(

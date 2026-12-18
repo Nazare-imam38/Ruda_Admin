@@ -10,6 +10,7 @@ import AttributeTable from '../../components/AttributeTable';
 import MetaverseCatalog from './MetaverseCatalog';
 import MetaverseMap, { BASEMAPS, safeBounds } from './MetaverseMap';
 import './metaverse.css';
+import { legendEntries, layerColor, styleMode } from '../../symbology';
 
 const initialFocusedId = new URLSearchParams(window.location.search).get('layer');
 const readable = (value) => value === null || value === undefined || value === ''
@@ -116,9 +117,18 @@ export default function MetaverseDashboard() {
     return () => { active = false; };
   }, [notify]);
 
-  const projectOptions = useMemo(() => [{ value: 'all', label: 'All Projects' },
-    ...[...new Set(layers.filter(item => item.project_id != null).map(item => String(item.project_id)))].sort((a,b) => Number(a)-Number(b))
-      .map(id => ({ value: id, label: `Project ${id}` }))], [layers]);
+  const projectOptions = useMemo(() => {
+    const names = new Map();
+    layers.forEach(layer => {
+      if (layer.project_id == null) return;
+      const id = String(layer.project_id);
+      const projectName = layer.publication?.raster_storage?.project_name;
+      if (!names.has(id) || projectName) names.set(id, projectName || '');
+    });
+    return [{ value: 'all', label: 'All Projects' }, ...[...names.entries()]
+      .sort(([a],[b]) => Number(a)-Number(b))
+      .map(([id, title]) => ({ value: id, label: title ? `${title} (Project ${id})` : `Project ${id}` }))];
+  }, [layers]);
   const projectLayers = layers.filter(layer => projectId === 'all' || String(layer.project_id) === projectId);
   const groupOptions = useMemo(() => [{ value: 'all', label: 'All Layer Groups' },
     ...[...new Set(projectLayers.map(layer => layer.group || 'Uploaded Layers'))].sort().map(value => ({ value, label: value }))], [projectLayers]);
@@ -248,8 +258,25 @@ export default function MetaverseDashboard() {
         </div>}
         {activeTool === 'legend' && <div className="mv-panel-scroll mv-legend">
           {scopedLayers.filter(item => item.is_visible).length === 0 ? <p className="mv-muted">No visible layers.</p>
-            : scopedLayers.filter(item => item.is_visible).map(item => <div key={item.id}><span className="mv-symbol"
-              style={{ backgroundColor: item.land_information?.boundary_color || item.style?.color || '#2563eb' }}/><span>{item.name}</span><small>{item.geometry_type}</small></div>)}
+            : scopedLayers.filter(item => item.is_visible).map(item => {
+              const entries = legendEntries(item);
+              return <section key={item.id} className="mv-legend-group">
+                <div className="mv-legend-parent"><span className="mv-symbol" style={{
+                  backgroundColor: ['outline', 'none'].includes(styleMode(item)) ? 'transparent' : layerColor(item),
+                  border: styleMode(item) === 'outline' ? `2px solid ${layerColor(item)}`
+                    : styleMode(item) === 'none' ? '1px dashed #9ca3af' : undefined,
+                }}/>
+                  <strong>{item.name}</strong><small>{styleMode(item) === 'outline' ? 'Boundary outline' : styleMode(item) === 'none' ? 'Data only' : item.geometry_type}</small></div>
+                {entries.length > 0 && <>
+                  <p className="mv-legend-field">Categories by {item.style.categorized.field}</p>
+                  {entries.map(entry => <div key={entry.value} className="mv-legend-category">
+                    <span className="mv-symbol" style={{ backgroundColor: entry.color }}/>
+                    <span title={entry.value}>{entry.value}</span></div>)}
+                  <div className="mv-legend-category"><span className="mv-symbol"
+                    style={{ backgroundColor: item.style.categorized.default_color }}/><span>Other values</span></div>
+                </>}
+              </section>;
+            })}
         </div>}
         {activeTool === 'help' && <div className="mv-panel-scroll mv-help">
           <p><b>Upload:</b> choose a shapefile ZIP or GeoTIFF in Dataset Manager and select its Group and optional Project ID.</p>

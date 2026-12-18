@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { api } from '../api';
+import { colorExpression, isDrawable, styleMode } from '../symbology';
 
 const STYLE = {
   version: 8,
   name: 'OpenStreetMap',
-  glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
+  glyphs: 'https://protomaps.github.io/basemaps-assets/fonts/{fontstack}/{range}.pbf',
   sources: {
     osm: {
       type: 'raster', tileSize: 256,
@@ -42,13 +43,7 @@ function verificationFilter(item, status) {
 
 function addLayer(map, item, verificationStatus) {
   const source = sourceId(item.id);
-  const color = item.land_information?.boundary_color ||
-    item.style?.color ||
-    (/district/i.test(item.name)
-      ? '#d99000'
-      : /tehsil/i.test(item.name)
-        ? '#087f68'
-        : '#2563eb');
+  const color = colorExpression(item, /district/i.test(item.name) ? '#d99000' : /tehsil/i.test(item.name) ? '#087f68' : '#2563eb');
   const layerOpacity = item.style?.layer_opacity ?? 1;
   const filter = verificationFilter(item, verificationStatus);
   const filterOption = filter ? { filter } : {};
@@ -59,7 +54,7 @@ function addLayer(map, item, verificationStatus) {
   }
   map.addSource(source, { type: 'geojson', data: item.preview_geojson || { type: 'FeatureCollection', features: [] } });
   if (item.geometry_type === 'Polygon') {
-    map.addLayer({
+    if (styleMode(item) !== 'outline') map.addLayer({
       id: `fill-${item.id}`, type: 'fill', source,
       paint: {
         'fill-color': color,
@@ -104,7 +99,7 @@ function addLayer(map, item, verificationStatus) {
       id: `label-${item.id}`, type: 'symbol', source, minzoom: item.label_min_zoom ?? 10,
       layout: {
         'text-field': ['to-string', ['coalesce', ['get', item.label_field], '']],
-        'text-font': ['Open Sans Regular'],
+        'text-font': ['Noto Sans Regular'],
         'text-size': item.label_size ?? 12,
         'text-anchor': item.geometry_type === 'Point' ? 'top' : 'center',
         'text-offset': item.geometry_type === 'Point' ? [0, 0.9] : [0, 0],
@@ -168,7 +163,7 @@ export default function MapPanel({
   const [viewportVersion, setViewportVersion] = useState(0);
   const [warning, setWarning] = useState('');
   layersRef.current = layers;
-  const visibleLayers = layers.filter(item => item.is_visible);
+  const visibleLayers = layers.filter(item => item.is_visible && isDrawable(item));
   const visibleLayerKey = JSON.stringify(visibleLayers.map(item => [
     item.id,
     item.geometry_type,
@@ -176,6 +171,7 @@ export default function MapPanel({
     item.show_labels,
     item.label_field,
     item.label_min_zoom,
+    item.style, item.land_information?.boundary_color,
     Boolean(item.preview_geojson),
   ]));
   const featureLayerKey = JSON.stringify(visibleLayers
@@ -251,13 +247,7 @@ export default function MapPanel({
         source.setData(item.preview_geojson);
       }
 
-      const color = item.land_information?.boundary_color ||
-        item.style?.color ||
-        (/district/i.test(item.name)
-          ? '#d99000'
-          : /tehsil/i.test(item.name)
-            ? '#087f68'
-            : '#2563eb');
+      const color = colorExpression(item, /district/i.test(item.name) ? '#d99000' : /tehsil/i.test(item.name) ? '#087f68' : '#2563eb');
       const layerOpacity = item.style?.layer_opacity ?? 1;
       const ids = drawIds(item.id);
 

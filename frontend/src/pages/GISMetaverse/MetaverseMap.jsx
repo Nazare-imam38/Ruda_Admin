@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { api } from '../../api';
+import { colorExpression, isDrawable, styleMode } from '../../symbology';
 
 // The GIS Metaverse presentation uses the *Automation* backend as the sole data
 // source. No legacy RUDA/Mapbox API endpoints or credentials are required.
@@ -27,7 +28,7 @@ const BASEMAPS = {
 const mapStyle = () => ({
   version: 8,
   name: 'GIS Automation Metaverse',
-  glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
+  glyphs: 'https://protomaps.github.io/basemaps-assets/fonts/{fontstack}/{range}.pbf',
   sources: Object.fromEntries(Object.entries(BASEMAPS).map(([key, value]) => [
     `base-${key}`, { type: 'raster', tiles: value.tiles, tileSize: 256, attribution: value.attribution },
   ])),
@@ -55,7 +56,7 @@ function layerFilters(layer, filters) {
 function drawLayer(map, item, filter) {
   const source = srcId(item.id);
   const drawIds = idsFor(item.id);
-  const color = item.land_information?.boundary_color || item.style?.color || '#266f9a';
+  const color = colorExpression(item, '#266f9a');
   const opacity = bounded(Number(item.style?.layer_opacity ?? 1) || 0, 0, 1);
   const withFilter = filter ? { filter } : {};
 
@@ -73,7 +74,7 @@ function drawLayer(map, item, filter) {
 
   map.addSource(source, { type: 'geojson', data: EMPTY_COLLECTION });
   if (item.geometry_type === 'Polygon') {
-    map.addLayer({ id: drawIds[0], source, type: 'fill',
+    if (styleMode(item) !== 'outline') map.addLayer({ id: drawIds[0], source, type: 'fill',
       paint: { 'fill-color': color, 'fill-opacity': (item.style?.fill_opacity ?? .3) * opacity }, ...withFilter });
     map.addLayer({ id: drawIds[1], source, type: 'line',
       paint: { 'line-color': color, 'line-width': item.style?.line_width ?? 2,
@@ -96,7 +97,7 @@ function drawLayer(map, item, filter) {
       layout: {
         'text-field': ['to-string', ['coalesce', ['get', item.label_field], '']],
         'text-size': item.label_size ?? 12,
-        'text-font': ['Open Sans Regular'],
+        'text-font': ['Noto Sans Regular'],
         'text-anchor': item.geometry_type === 'Point' ? 'top' : 'center',
         'text-offset': item.geometry_type === 'Point' ? [0, .8] : [0, 0],
         'symbol-placement': item.geometry_type === 'Line' ? 'line' : 'point',
@@ -131,7 +132,7 @@ export default function MetaverseMap({
   const [viewport, setViewport] = useState(0);
   // RUDA-style drawing order: imagery below polygons, then lines, then points.
   const priority = { Raster: 0, Polygon: 1, Line: 2, Point: 3 };
-  const visible = layers.filter(layer => layer.is_visible)
+  const visible = layers.filter(layer => layer.is_visible && isDrawable(layer))
     .sort((a, b) => (priority[a.geometry_type] ?? 4) - (priority[b.geometry_type] ?? 4));
   const visibleRef = useRef(visible);
   visibleRef.current = visible;

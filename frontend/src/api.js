@@ -29,6 +29,27 @@ export const api = {
   layers: () => request('/layers/'),
   preview: (data) => request('/layers/preview/', { method: 'POST', body: data }),
   upload: (data) => request('/layers/', { method: 'POST', body: data }),
+  serverRasterFiles: params => request(`/server-rasters/files/?${new URLSearchParams(params).toString()}`),
+  publishServerRaster: metadata => request('/server-rasters/publish/', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(metadata),
+  }),
+  registerGeoServerRaster: metadata => request('/server-rasters/register/', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(metadata),
+  }),
+  createRasterUpload: metadata => request('/raster-uploads/', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(metadata),
+  }),
+  rasterUploadStatus: id => request(`/raster-uploads/${id}/`),
+  sendRasterChunk: (id, offset, slice, sha256, signal) => request(`/raster-uploads/${id}/chunk/`, {
+    method: 'PUT', headers: {'Content-Type': 'application/octet-stream', 'Upload-Offset': String(offset), 'X-Chunk-SHA256': sha256},
+    body: slice, signal,
+  }),
+  finishRasterUpload: id => request(`/raster-uploads/${id}/finish/`, {method:'POST'}),
+  inspectRasterUpload: id => request(`/raster-uploads/${id}/inspect/`, {method:'POST'}),
+  approveRasterUpload: (id, optimize=false) => request(`/raster-uploads/${id}/approve/`, {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({optimize}),
+  }),
+  cancelRasterUpload: id => request(`/raster-uploads/${id}/`, {method:'DELETE'}),
   update: (id, patch) => request(`/layers/${id}/`, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),

@@ -1,21 +1,26 @@
 import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Crosshair, Eye, EyeOff, Settings2, Table2, Layers3 } from 'lucide-react';
+import { styleMode } from '../../symbology';
 
 const displayCount = value => (Number.isFinite(Number(value)) ? Number(value).toLocaleString() : '0');
 
 function DatasetRow({ layer, selected, onSelect, onToggle, onZoom, onSettings, onAttributes, busy }) {
   const [showActions, setShowActions] = useState(false);
   const color = layer.land_information?.boundary_color || layer.style?.color || '#2d88bc';
+  const mode = styleMode(layer);
   return (
     <div className={`mv-catalog-row ${selected ? 'selected' : ''}`}>
       <div className="mv-catalog-main">
         <button type="button" className="mv-visibility" title={layer.is_visible ? 'Hide layer' : 'Show layer'}
           aria-label={`${layer.is_visible ? 'Hide' : 'Show'} ${layer.name}`} disabled={busy}
           onClick={() => onToggle(layer)}>{layer.is_visible ? <Eye size={17} /> : <EyeOff size={17} />}</button>
-        <span className="mv-symbol" style={{ backgroundColor: color }} aria-hidden="true" />
+        <span className="mv-symbol" title={mode === 'none' ? 'Data only — not drawn' : mode === 'outline' ? 'Outline only' : 'Layer symbol'}
+          style={{ backgroundColor: ['outline', 'none'].includes(mode) ? 'transparent' : color,
+            border: mode === 'outline' ? `2px solid ${color}` : mode === 'none' ? '1px dashed #94a3b8' : undefined }} aria-hidden="true" />
         <button type="button" className="mv-catalog-select" onClick={() => { onSelect(layer.id); setShowActions(true); }}>
           <strong title={layer.name}>{layer.name}</strong>
-          <small>{layer.geometry_type === 'Raster' ? 'WMS raster' : `${displayCount(layer.feature_count)} features · ${layer.publication?.kind?.toUpperCase() || 'PostGIS'}`}</small>
+          <small>{layer.geometry_type === 'Raster' ? 'WMS raster' : `${displayCount(layer.feature_count)} features · ${layer.publication?.kind?.toUpperCase() || 'PostGIS'}`}
+            {mode === 'none' ? ' · Data only' : mode === 'outline' ? ' · Outline only' : ''}</small>
         </button>
         <button type="button" className="mv-row-expand" onClick={() => setShowActions(previous => !previous)}
           aria-label={`Options for ${layer.name}`} aria-expanded={showActions}>

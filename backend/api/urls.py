@@ -3,6 +3,15 @@ from django.urls import path
 from api.views import *
 
 urlpatterns = [
+    path('server-rasters/files/', ServerRasterFilesView.as_view(), name='server-raster-files'),
+    path('server-rasters/publish/', ServerRasterPublishView.as_view(), name='server-raster-publish'),
+    path('server-rasters/register/', ExistingCoverageRegisterView.as_view(), name='server-raster-register'),
+    path('raster-uploads/', LargeRasterSessionView.as_view(), name='raster-upload-create'),
+    path('raster-uploads/<uuid:upload_id>/', LargeRasterSessionDetailView.as_view(), name='raster-upload-status'),
+    path('raster-uploads/<uuid:upload_id>/chunk/', LargeRasterChunkView.as_view(), name='raster-upload-chunk'),
+    path('raster-uploads/<uuid:upload_id>/finish/', LargeRasterFinishView.as_view(), name='raster-upload-finish'),
+    path('raster-uploads/<uuid:upload_id>/inspect/', RasterReinspectView.as_view(), name='raster-upload-inspect'),
+    path('raster-uploads/<uuid:upload_id>/approve/', RasterApproveView.as_view(), name='raster-upload-approve'),
     path("geoserver/health/", GeoServerHealthView.as_view()),
     path("layers/<uuid:layer_id>/tile/", RasterTileView.as_view()),
     path("layers/<uuid:layer_id>/rollback/", RollbackView.as_view()),
