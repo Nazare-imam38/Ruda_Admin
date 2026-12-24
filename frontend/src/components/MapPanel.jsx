@@ -6,7 +6,7 @@ import { api } from '../api';
 const STYLE = {
   version: 8,
   name: 'OpenStreetMap',
-  glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
+  glyphs: 'https://protomaps.github.io/basemaps-assets/fonts/{fontstack}/{range}.pbf',
   sources: {
     osm: {
       type: 'raster', tileSize: 256,
@@ -107,7 +107,7 @@ function addLayer(map, item, verificationStatus) {
       id: `label-${item.id}`, type: 'symbol', source, minzoom: item.label_min_zoom ?? 10,
       layout: {
         'text-field': ['to-string', ['coalesce', ['get', item.label_field], '']],
-        'text-font': ['Open Sans Regular'],
+        'text-font': ['Noto Sans Regular'],
         'text-size': item.label_size ?? 12,
         'text-anchor': item.geometry_type === 'Point' ? 'top' : 'center',
         'text-offset': item.geometry_type === 'Point' ? [0, 0.9] : [0, 0],
@@ -367,12 +367,7 @@ export default function MapPanel({
   return (
     <section className="map-shell">
       <div className="map-container" ref={containerRef} />
-      {showStatusBanner && (
-        <div className="map-top-banner">
-          <div className="status-dot" />
-          <span>Dynamic WFS / WMS · legacy PostGIS</span>
-        </div>
-      )}
+
       {warning && <div className="map-warning">{warning}</div>}
       {showEmptyNotice && layers.length === 0 && (
         <div className="empty-map-notice">

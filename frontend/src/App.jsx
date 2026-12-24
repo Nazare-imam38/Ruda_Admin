@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Layers3, UploadCloud, Map, Database, CheckCircle2, AlertCircle, Globe2,
   Eye, EyeOff, ChevronRight, Crosshair, Table2, SlidersHorizontal,
-  RefreshCcw, FilePlus2, X,
+  RefreshCcw, FilePlus2, X, Search,
 } from 'lucide-react';
 import { api } from './api';
 import UploadForm from './components/UploadForm';
@@ -10,6 +10,8 @@ import MapPanel from './components/MapPanel';
 import LayerSettings from './components/LayerSettings';
 import AttributeTable from './components/AttributeTable';
 import LandInformation from './pages/LandInformation/LandInformation';
+import './dataset-manager.css';
+import ConnectionDialog from './components/ConnectionDialog';
 
 function geometryIcon(type) {
   return type === 'Point' ? '●' : type === 'Line' ? '〰' : '⬡';
@@ -17,16 +19,17 @@ function geometryIcon(type) {
 
 export default function App() {
   const [draftPreview, setDraftPreview] = useState(null);
-  const [geoStatus, setGeoStatus] = useState('unchecked');
+  const [connectionOpen, setConnectionOpen] = useState(true);
+  const closeConnection = useCallback(() => setConnectionOpen(false), []);
   const previewBounds = useMemo(()=>draftPreview?.bbox?.join(',') || '',[draftPreview]);
   const [layers, setLayers] = useState([]);
+  const [layerSearch, setLayerSearch] = useState('');
   const [selectedId, setSelectedId] = useState(null);
   const [activeTab, setActiveTab] = useState(new URLSearchParams(window.location.search).get('tab') === 'upload' ? 'upload' : 'layers');
   const [activePage, setActivePage] = useState('gis');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tableOpen, setTableOpen] = useState(false);
   const [toast, setToast] = useState(null);
-  const [serverStatus, setServerStatus] = useState('checking');
   const [zoomTarget, setZoomTarget] = useState(null);
   const [loading, setLoading] = useState(true);
   useEffect(()=>{if(previewBounds) setZoomTarget({bbox:previewBounds.split(',').map(Number),token:Date.now()});},[previewBounds]);
@@ -44,17 +47,18 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    Promise.all([api.health(), refresh()]).then(() => setServerStatus('connected'))
-      .catch(e => { setServerStatus('offline'); setLoading(false); notify(`Cannot connect to backend: ${e.message}`, 'error'); });
+    refresh().catch(e => {
+      setLoading(false);
+      notify(`Could not load the layer catalog: ${e.message}`, 'error');
+    });
   }, [refresh, notify]);
 
-  const checkGeoServer = useCallback(async()=>{setGeoStatus('checking');try{await api.geoserverHealth();setGeoStatus('connected');}catch(e){setGeoStatus('offline');notify(e.message,'error');}},[notify]);
   const mapLayers = useMemo(()=>draftPreview?[...layers,draftPreview]:layers,[layers,draftPreview]);
-  const allGroups = useMemo(() => Object.entries(layers.reduce((obj, layer) => {
+  const allGroups = useMemo(() => Object.entries(layers.filter(layer => `${layer.name || ''} ${layer.group || ''} ${layer.geometry_type || ''}`.toLowerCase().includes(layerSearch.trim().toLowerCase())).reduce((obj, layer) => {
     const key = layer.group || 'Uploaded Layers';
     (obj[key] ||= []).push(layer);
     return obj;
-  }, {})), [layers]);
+  }, {})), [layers, layerSearch]);
 
   const handleUpdated = async (id, patch, refreshOnly = false) => {
     if (!refreshOnly && patch) await api.update(id, patch);
@@ -82,10 +86,11 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      {connectionOpen && <ConnectionDialog onClose={closeConnection} />}
       <aside className="sidebar">
-        <div className="brand"><div className="brand-logo"><Layers3 size={24}/></div><div><strong>GIS Automation</strong><span>LAB · GEOSERVER v3</span></div></div>
-        <div className="environment-note"><span className="pulse-dot" /> SEPARATE TEST PROJECT <span className="environment-pill">SAFE LAB</span></div>
-        <div className="sidebar-tabs">
+        <div className="brand"><div className="brand-logo"><Layers3 size={22}/></div><div><strong>GIS Automation</strong><span>DATA MANAGEMENT</span></div></div>
+        
+        <div className="nav-heading">WORKSPACE</div><div className="sidebar-tabs">
           <button
               className={activePage === 'land' ? 'active' : ''}
              onClick={() => {
@@ -99,7 +104,7 @@ export default function App() {
           <button className={activeTab === 'upload' ? 'active' : ''} onClick={() => setActiveTab('upload')}><UploadCloud size={17}/> Upload dataset</button>
         </div>
         {activePage === 'land' ? null : activeTab === 'upload' ? (
-          <div className="sidebar-content"><div className="sidebar-content-title"><span>NEW DATASET</span><h3>Upload dataset</h3><p>Configure, then publish WFS or WMS.</p></div><UploadForm
+          <div className="sidebar-content"><div className="sidebar-content-title"><span>DATA CATALOG / NEW</span><h3>Add a dataset</h3><p>Upload a vector or raster file, review its details and publish it to the map.</p></div><UploadForm
   layers={layers}
   onUploaded={onUploaded}
   notify={notify}
@@ -108,15 +113,17 @@ export default function App() {
         ) : (
           <div className="sidebar-content">
             <div className="list-title"><div><span className="mini-eyebrow">DATA CATALOG</span><h3>Published layers <em>{layers.length}</em></h3></div><button className="icon-button" title="Refresh layers" onClick={() => refresh().catch(e => notify(e.message, 'error'))}><RefreshCcw size={16}/></button></div>
+            <div className="catalog-summary"><div><strong>{layers.length}</strong><span>DATASETS</span></div><div><strong>{layers.filter(item => item.is_visible).length}</strong><span>VISIBLE ON MAP</span></div></div>
+            <label className="catalog-search"><Search size={16}/><input value={layerSearch} onChange={event => setLayerSearch(event.target.value)} placeholder="Search layers or groups" aria-label="Search layers or groups" />{layerSearch && <button type="button" aria-label="Clear layer search" onClick={() => setLayerSearch('')}><X size={15}/></button>}</label>
             {loading ? <p className="sidebar-empty">Connecting to database…</p> : layers.length === 0 ? (
               <div className="no-layers"><FilePlus2 size={30}/><strong>No layers imported yet</strong><p>Start with a sample vector or raster.</p><button className="button primary" onClick={() => setActiveTab('upload')}>Upload first layer</button></div>
-            ) : allGroups.map(([group, items]) => (
+            ) : allGroups.length === 0 ? <div className="no-layers"><Search size={24}/><strong>No matching layers</strong><p>Try a different name or group.</p><button className="button secondary" onClick={() => setLayerSearch('')}>Clear search</button></div> : allGroups.map(([group, items]) => (
               <div key={group} className="layer-group"><div className="layer-group-header"><Database size={14}/>{group}<span>{items.length}</span></div>
                 {items.map(layer => <div className={`layer-row ${selectedId === layer.id ? 'selected' : ''}`} key={layer.id}>
                   <button className="layer-visibility" aria-label={`${layer.is_visible ? 'Hide' : 'Show'} ${layer.name}`} title="Toggle visibility" onClick={() => toggle(layer)}>{layer.is_visible ? <Eye size={17}/> : <EyeOff size={17}/>}</button>
                   <button className="layer-select" onClick={() => { setSelectedId(layer.id); setSettingsOpen(true); }}>
                     <span className="layer-geometry-icon" style={{ color: layer.style?.color || '#2563eb' }}>{geometryIcon(layer.geometry_type)}</span>
-                    <span className="layer-text"><strong>{layer.name}</strong><small>{layer.geometry_type==='Raster'?'WMS raster':`${layer.feature_count.toLocaleString()} features · ${layer.publication?.kind==='wfs'?'WFS':'PostGIS legacy'}`} </small></span>
+                    <span className="layer-text"><strong>{layer.name}</strong><small>{layer.geometry_type==='Raster'?'WMS raster':`${(layer.feature_count ?? 0).toLocaleString()} features · ${layer.publication?.kind==='wfs'?'WFS':'PostGIS legacy'}`} </small></span>
                     <ChevronRight size={15}/>
                   </button>
                 </div>)}
@@ -126,7 +133,7 @@ export default function App() {
             {layers.length > 0 && <button className="button dashed full add-another" onClick={() => setActiveTab('upload')}><FilePlus2 size={16}/> Add another dataset</button>}
           </div>
         )}
-        <div className="sidebar-bottom"><div className={`status-indicator ${serverStatus}`}><span className="status-dot"/>{serverStatus === 'connected' ? 'PostGIS connected' : serverStatus === 'checking' ? 'Checking server' : 'Backend offline'}</div><span className="muted">Database: gis_automation_test</span><button className="button secondary full" onClick={checkGeoServer} disabled={geoStatus==='checking'}>GeoServer: {geoStatus==='connected'?'connected':geoStatus==='checking'?'checking…':'test connection'}</button></div>
+
       </aside>
       <div className={activePage === 'land' ? 'main-column land-page-mode' : 'main-column'}>
         {activePage === 'land' ? (
@@ -135,7 +142,7 @@ export default function App() {
           </div>
         ) : (
           <>
-        <header className="topbar"><div className="topbar-title"><span>PROJECT / TEST ENVIRONMENT</span><h1>Dynamic GIS Layer Manager</h1></div><div className="topbar-actions"><a href={selectedId ? `/gis-metaverse?layer=${encodeURIComponent(selectedId)}` : '/gis-metaverse'} className="metaverse-topbar-link"><Globe2 size={15}/> GIS Metaverse</a><span className="topbar-chip"><CheckCircle2 size={14}/> Independent of RUDA</span><button className="button topbar-upload" onClick={() => setActiveTab('upload')}><UploadCloud size={16}/> Upload dataset</button></div></header>
+        <header className="topbar"><div className="topbar-title"><span>GIS AUTOMATION / ADMIN WORKSPACE</span><h1>Dataset Manager</h1><p>Manage your spatial data in one place.</p></div><div className="topbar-actions"><a href={selectedId ? `/gis-metaverse?layer=${encodeURIComponent(selectedId)}` : '/gis-metaverse'} className="metaverse-topbar-link"><Globe2 size={15}/> GIS Metaverse</a><span className="topbar-chip"><span className="pulse-dot"/> Test ennt</span><button className="button topbar-upload" onClick={() => setActiveTab('upload')}><UploadCloud size={16}/> Upload dataset</button></div></header>
         <div className="workspace">
           <div className="map-workspace"><MapPanel layers={mapLayers} selectedLayer={selectedLayer} onOpenAttributes={() => setTableOpen(true)} zoomTarget={zoomTarget}/>
             {tableOpen && selectedLayer && (
@@ -156,7 +163,7 @@ export default function App() {
   notify={notify}
 />} 
         </div>
-        <footer className="statusbar"><span><Map size={13}/> OpenStreetMap basemap</span><span><Crosshair size={13}/> EPSG:4326 · WGS 84</span><span><Table2 size={13}/> WFS / WMS + legacy PostGIS</span><span className="statusbar-right">Built for RUDA workflow testing, not production</span></footer>
+        
           </>
         )}
       </div>

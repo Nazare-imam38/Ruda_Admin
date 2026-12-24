@@ -1,6 +1,20 @@
 from django.urls import path
 
 from api.views import *
+from api.views.LayerView.ServerRasterViews import (
+    ServerRasterFilesView,
+    ServerRasterPublishView,
+    ExistingCoverageRegisterView,
+)
+from api.views.LayerView.LargeRasterUploadViews import (
+    LargeRasterSessionView,
+    LargeRasterSessionDetailView,
+    LargeRasterChunkView,
+    LargeRasterFinishView,
+    RasterReinspectView,
+    RasterApproveView,
+)
+
 
 urlpatterns = [
     path('server-rasters/files/', ServerRasterFilesView.as_view(), name='server-raster-files'),

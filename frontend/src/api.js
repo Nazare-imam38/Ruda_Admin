@@ -23,9 +23,9 @@ async function request(path, options = {}) {
 }
 
 export const api = {
-  geoserverHealth: () => request('/geoserver/health/'),
+  geoserverHealth: (options = {}) => request('/geoserver/health/', options),
   rollback: (id) => request(`/layers/${id}/rollback/`, { method: 'POST' }),
-  health: () => request('/health/'),
+  health: (options = {}) => request('/health/', options),
   layers: () => request('/layers/'),
   preview: (data) => request('/layers/preview/', { method: 'POST', body: data }),
   upload: (data) => request('/layers/', { method: 'POST', body: data }),
