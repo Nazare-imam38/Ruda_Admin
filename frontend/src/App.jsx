@@ -142,7 +142,7 @@ export default function App() {
           </div>
         ) : (
           <>
-        <header className="topbar"><div className="topbar-title"><span>GIS AUTOMATION / ADMIN WORKSPACE</span><h1>Dataset Manager</h1><p>Manage your spatial data in one place.</p></div><div className="topbar-actions"><a href={selectedId ? `/gis-metaverse?layer=${encodeURIComponent(selectedId)}` : '/gis-metaverse'} className="metaverse-topbar-link"><Globe2 size={15}/> GIS Metaverse</a><span className="topbar-chip"><span className="pulse-dot"/> Test ennt</span><button className="button topbar-upload" onClick={() => setActiveTab('upload')}><UploadCloud size={16}/> Upload dataset</button></div></header>
+        <header className="topbar"><div className="topbar-title"><span>GIS AUTOMATION / ADMIN WORKSPACE</span><h1>Dataset Manager</h1><p>Manage your spatial data in one place.</p></div><div className="topbar-actions"><a href={selectedId ? `/gis-metaverse?layer=${encodeURIComponent(selectedId)}` : '/gis-metaverse'} className="metaverse-topbar-link"><Globe2 size={15}/> GIS Metaverse</a><button className="button topbar-upload" onClick={() => setActiveTab('upload')}><UploadCloud size={16}/> Upload dataset</button></div></header>
         <div className="workspace">
           <div className="map-workspace"><MapPanel layers={mapLayers} selectedLayer={selectedLayer} onOpenAttributes={() => setTableOpen(true)} zoomTarget={zoomTarget}/>
             {tableOpen && selectedLayer && (

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle, ArrowLeft, ChevronDown, CheckCircle2, Crosshair, Database, Filter,
-  Globe2, Info, Layers3, Map, RefreshCw, Search, Settings2, Table2,
+  Globe2, Info, Layers3, Map as MapIcon, RefreshCw, Search, Settings2, Table2,
   UploadCloud, X, Eye, EyeOff, MapPinned,
 } from 'lucide-react';
 import { api } from '../../api';
@@ -237,7 +237,7 @@ export default function MetaverseDashboard() {
         {activeTool === 'basemaps' && <div className="mv-panel-scroll mv-choice-list">
           {Object.entries(BASEMAPS).map(([key, value]) => <button key={key} type="button"
             aria-pressed={basemap === key} className={basemap === key ? 'selected' : ''} onClick={() => setBasemap(key)}>
-            <Map size={16}/><span>{value.name}</span>{basemap === key && <CheckCircle2 size={17}/>}</button>)}
+            <MapIcon size={16}/><span>{value.name}</span>{basemap === key && <CheckCircle2 size={17}/>}</button>)}
           <p className="mv-note">Basemap imagery is supplied by third parties and needs an internet connection.</p>
         </div>}
         {activeTool === 'filter' && <div className="mv-panel-scroll mv-filter-form">
