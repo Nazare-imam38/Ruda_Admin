@@ -10,7 +10,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from pyproj import CRS, Transformer
-from .importer import ImportValidationError
+from api.importer import ImportValidationError
 
 EXTENSIONS = {'.tif', '.tiff', '.ecw', '.jp2', '.img'}
 

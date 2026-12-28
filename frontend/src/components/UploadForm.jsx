@@ -1,9 +1,9 @@
 import { useState, useEffect } from 'react';
 import { ArrowUpFromLine, FileArchive, FileCheck2, LoaderCircle } from 'lucide-react';
 import { api } from '../api';
-import LargeRasterUploader from './LargeRasterUploader';
-import ServerRasterPublisher from './ServerRasterPublisher';
-import { inferRasterType, rasterGroup, rasterLabel } from '../rasterConfig';
+import LargeRasterUploader from './raster/LargeRasterUploader';
+import ServerRasterPublisher from './raster/ServerRasterPublisher';
+import { inferRasterType, rasterGroup, rasterLabel } from './raster/rasterConfig';
 
 const defaults = (preview) => ({
   style: { color: '#2563eb', line_width: 3, fill_opacity: .30, point_radius: 6, raster_opacity: 1 },

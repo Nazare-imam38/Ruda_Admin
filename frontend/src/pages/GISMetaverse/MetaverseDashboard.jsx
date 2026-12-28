@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api';
 import LayerSettings from '../../components/LayerSettings';
-import AttributeTable from '../../components/AttributeTable';
+import AttributeTable from '../../components/vector/AttributeTable';
 import MetaverseCatalog from './MetaverseCatalog';
 import MetaverseMap, { BASEMAPS, safeBounds } from './MetaverseMap';
 import './metaverse.css';

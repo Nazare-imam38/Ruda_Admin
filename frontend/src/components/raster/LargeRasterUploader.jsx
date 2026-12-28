@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpFromLine, FileCheck2, LoaderCircle, CheckCircle2, RefreshCcw, AlertTriangle } from 'lucide-react';
-import { api } from '../api';
+import { api } from '../../api';
 import RasterValidationReport from './RasterValidationReport';
 
 const CHUNK_RETRIES = 3;

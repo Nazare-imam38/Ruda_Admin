@@ -8,7 +8,7 @@ import { api } from './api';
 import UploadForm from './components/UploadForm';
 import MapPanel from './components/MapPanel';
 import LayerSettings from './components/LayerSettings';
-import AttributeTable from './components/AttributeTable';
+import AttributeTable from './components/vector/AttributeTable';
 import LandInformation from './pages/LandInformation/LandInformation';
 import './dataset-manager.css';
 import ConnectionDialog from './components/ConnectionDialog';

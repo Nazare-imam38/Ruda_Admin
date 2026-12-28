@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Database, FileCheck2, LoaderCircle, Send } from 'lucide-react';
-import { api } from '../api';
-import { rasterGroup } from '../rasterConfig';
+import { api } from '../../api';
+import { rasterGroup } from './rasterConfig';
 
 const sizeLabel = bytes => bytes >= 1024 ** 3
   ? `${(bytes / (1024 ** 3)).toFixed(2)} GB`

@@ -1,12 +1,12 @@
 from django.urls import path
 
 from api.views import *
-from api.views.LayerView.ServerRasterViews import (
+from api.views.LayerView.raster.ServerRasterViews import (
     ServerRasterFilesView,
     ServerRasterPublishView,
     ExistingCoverageRegisterView,
 )
-from api.views.LayerView.LargeRasterUploadViews import (
+from api.views.LayerView.raster.LargeRasterUploadViews import (
     LargeRasterSessionView,
     LargeRasterSessionDetailView,
     LargeRasterChunkView,
