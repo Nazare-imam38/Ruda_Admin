@@ -1,5 +1,6 @@
 """Reuse the generic Layer registry for immutable, versioned GeoServer publications."""
 import io
+from contextlib import ExitStack
 import json
 import logging
 import math
@@ -18,6 +19,7 @@ from .importer import (
     SUPPORTED_GEOMETRY,
 )
 from .raster import save_upload, inspect_raster, optimize
+from .raster_storage import RasterArchive, archive_root, assert_project_consistency, is_raster_filename, raster_details
 
 logger = logging.getLogger(__name__)
 
@@ -197,8 +199,16 @@ def preview(upload):
         meta['preview_truncated'] = len(features) != len(parsed.features)
         meta['preview_limit_bytes'] = MAX_PREVIEW_BYTES
         return meta
-    with tempfile.TemporaryDirectory(prefix='gis_lab_') as directory:
-        path = Path(directory) / 'source.tif'
+    if not is_raster_filename(upload.name):
+        raise ImportValidationError('Unsupported raster format. Use GeoTIFF, ECW, JP2 or IMG.')
+    # Keep heavy preview scratch data on the configured raster drive, not C:\Temp.
+    try:
+        scratch = archive_root() / '.preview-tmp'
+        scratch.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ImportValidationError('Cannot create raster preview directory. Check RASTER_STORAGE_ROOT.') from exc
+    with tempfile.TemporaryDirectory(prefix='gis_raster_preview_', dir=scratch) as directory:
+        path = Path(directory) / ('source' + Path(upload.name).suffix.lower())
         save_upload(upload, path)
         return inspect_raster(path)
 
@@ -245,28 +255,52 @@ def verify(gs, publication, meta):
         gs.image(publication, meta['bbox'], crs='EPSG:4326', size=128)
 
 
-def publish_upload(layer, upload, configure=None, replace=False):
+def publish_upload(layer, upload, configure=None, replace=False, raster_config=None):
     if upload is None:
         raise ImportValidationError('Choose a dataset file.')
     if layer.group.strip().lower() == 'cadastral':
         raise ImportValidationError('Cadastral publishing requires explicit relationship management. This file-based path does not support it.')
+
+    name = str(upload.name or '')
+    is_vector = name.lower().endswith('.zip')
+    if not is_vector and not is_raster_filename(name):
+        raise ImportValidationError('Select a shapefile ZIP or georeferenced raster (.tif/.tiff/.ecw/.jp2/.img).')
+    if replace and layer.publication.get('kind') != ('wfs' if is_vector else 'wms'):
+        raise ImportValidationError('Replacement format must match the existing vector/raster layer.')
+
     gs = GeoServer()
     publication = None
     previous = snapshot(layer) if replace else None
+    kind = 'wfs' if is_vector else 'wms'
     try:
-        with tempfile.TemporaryDirectory(prefix='gis_lab_') as directory:
-            if upload.name.lower().endswith('.zip'):
+        with ExitStack() as resources:
+            archive = None
+            if is_vector:
                 data, _, meta = read_vector(upload)
-                kind = 'wfs'
             else:
-                source, output = Path(directory) / 'source.tif', Path(directory) / 'optimized.tif'
+                saved = (layer.publication or {}).get('raster_storage') or {}
+                requested = raster_config or {}
+                details = raster_details(
+                    layer.project_id,
+                    requested.get('project_name') or saved.get('project_name'),
+                    requested.get('raster_type') or saved.get('raster_type'),
+                    (requested.get('capture_date') if requested.get('capture_date') is not None else saved.get('capture_date', '')),
+                )
+                if replace and saved:
+                    if saved.get('project_slug') != details['project_slug'] or saved.get('raster_type') != details['raster_type']:
+                        raise ImportValidationError('Replacement must stay in the original project and raster category.')
+                assert_project_consistency(details, exclude_layer_id=layer.pk if replace else None)
+                archive = resources.enter_context(RasterArchive(layer, details))
+                source = archive.source(upload.name)
                 save_upload(upload, source)
                 meta = inspect_raster(source)
-                kind = 'wms'
-                if replace:
-                    ensure_compatible(layer, meta)
-                optimize(source, output)
-                data = output
+                data = archive.optimized
+                optimize(source, data, raster_type=details['raster_type'])
+                # External GeoServer coverage must reference its permanent path.
+                data = archive.prepare_for_publication()
+                if not replace:
+                    layer.group = details['group']
+
             if replace:
                 ensure_compatible(layer, meta)
             apply_metadata(layer, meta, upload.name)
@@ -280,28 +314,29 @@ def publish_upload(layer, upload, configure=None, replace=False):
                     configure(layer)
                 if kind == 'wms' and (layer.show_attributes or layer.show_labels or layer.show_popup):
                     raise ImportValidationError('Raster layers do not support vector labels or attributes.')
-            safe_layer_name = re.sub(
-                r'[^A-Za-z0-9_]+',
-                '_',
-                layer.name.strip()
-            ).strip('_')
 
+            safe_layer_name = re.sub(r'[^A-Za-z0-9_]+', '_', layer.name.strip()).strip('_')
             if not safe_layer_name or not safe_layer_name[0].isalpha():
                 safe_layer_name = 'layer_' + safe_layer_name
+            # Unique raster coverage names avoid collisions between projects
+            # that each have a layer named DSM, DTM or Orthomosaic.
+            if kind == 'wms':
+                safe_layer_name = safe_layer_name[:48] + '_' + layer.pk.hex[:8]
+            else:
+                safe_layer_name = safe_layer_name[:60]
 
-            safe_layer_name = safe_layer_name[:60]
-
-            publication = gs.publish(
-                kind,
-                data,
-                layer_name=safe_layer_name,
-                title=layer.name,
-            )
+            publication = gs.publish(kind, data, layer_name=safe_layer_name, title=layer.name, external_raster=(kind == 'wms'))
             if kind == 'wms':
                 publication['raster'] = meta['raster']
             elif meta['geometry_repair']['repaired_features']:
                 publication['geometry_repair'] = meta['geometry_repair']
             verify(gs, publication, meta)
+
+            if archive:
+                # Commit only after GeoServer verifies the coverage. Keep previous
+                # versions intact so the existing rollback flow still works.
+                archive_meta = dict(meta, source_filename=upload.name)
+                publication['raster_storage'] = archive.commit(source, archive_meta, publication)
             layer.publication = publication
             if replace:
                 layer.publication_history = [*layer.publication_history, previous]

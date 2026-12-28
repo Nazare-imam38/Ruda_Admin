@@ -65,7 +65,7 @@ class LayerDetailView(APIView):
                 )
 
                 # Remove the GeoServer publication first.
-                if layer.publication:
+                if layer.publication and layer.publication.get("managed", True):
                     from api.geoserver import GeoServer
 
                     gs = GeoServer()

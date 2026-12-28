@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import './layer-warnings.css';
 import { api } from '../api';
 
 const STYLE = {
   version: 8,
   name: 'OpenStreetMap',
-  glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
+  glyphs: 'https://protomaps.github.io/basemaps-assets/fonts/{fontstack}/{range}.pbf',
   sources: {
     osm: {
       type: 'raster', tileSize: 256,
@@ -107,7 +108,7 @@ function addLayer(map, item, verificationStatus) {
       id: `label-${item.id}`, type: 'symbol', source, minzoom: item.label_min_zoom ?? 10,
       layout: {
         'text-field': ['to-string', ['coalesce', ['get', item.label_field], '']],
-        'text-font': ['Open Sans Regular'],
+        'text-font': ['Noto Sans Regular'],
         'text-size': item.label_size ?? 12,
         'text-anchor': item.geometry_type === 'Point' ? 'top' : 'center',
         'text-offset': item.geometry_type === 'Point' ? [0, 0.9] : [0, 0],
@@ -169,7 +170,11 @@ export default function MapPanel({
   const layersRef = useRef(layers);
   const [ready, setReady] = useState(false);
   const [viewportVersion, setViewportVersion] = useState(0);
-  const [warning, setWarning] = useState('');
+  const [warnings, setWarnings] = useState([]);
+  const [rasterWarnings, setRasterWarnings] = useState([]);
+  const [styleWarnings, setStyleWarnings] = useState([]);
+  const [warningsDismissed, setWarningsDismissed] = useState(false);
+  const [retryVersion, setRetryVersion] = useState(0);
   layersRef.current = layers;
   const visibleLayers = layers.filter(item => item.is_visible);
   const visibleLayerKey = JSON.stringify(visibleLayers.map(item => [
@@ -203,6 +208,16 @@ export default function MapPanel({
     map.addControl(new maplibregl.ScaleControl({ maxWidth: 140, unit: 'metric' }), 'bottom-left');
     map.on('load', () => setReady(true));
     map.on('moveend', () => setViewportVersion(value => value + 1));
+    map.on('error', event => {
+      const url = String(event.error?.url || '');
+      const layer = layersRef.current.find(item => item.is_visible && item.geometry_type === 'Raster' &&
+        (event.sourceId === sourceId(item.id) || url.includes(`/api/layers/${item.id}/tile/`)));
+      if (!layer) return;
+      setRasterWarnings(previous => previous.some(entry => entry.id === layer.id) ? previous : [
+        ...previous, { id: layer.id, name: layer.name, filename: layer.source_filename, type: 'raster' },
+      ]);
+      setWarningsDismissed(false);
+    });
     map.on('click', (evt) => {
       const candidates = drawIdsRef.current.filter(id => map.getLayer(id) && !id.startsWith('label-') && !id.startsWith('raster-'));
       if (!candidates.length) return;
@@ -237,12 +252,20 @@ export default function MapPanel({
       if (id.startsWith('data-') && map.getSource(id)) map.removeSource(id);
     }
     const newDrawIds = [];
+    const styleErrors = [];
     for (const item of visibleLayers) {
-      addLayer(map, item, verificationStatus);
-      for (const id of drawIds(item.id)) if (map.getLayer(id)) newDrawIds.push(id);
+      try {
+        addLayer(map, item, verificationStatus);
+        for (const id of drawIds(item.id)) if (map.getLayer(id)) newDrawIds.push(id);
+      } catch (error) {
+        styleErrors.push({ id: item.id, name: item.name, filename: item.source_filename, type: 'style' });
+      }
     }
+    setStyleWarnings(styleErrors);
+    setRasterWarnings(previous => previous.filter(entry => visibleLayers.some(item => item.id === entry.id)));
+    if (styleErrors.length) setWarningsDismissed(false);
     drawIdsRef.current = newDrawIds;
-  }, [visibleLayerKey, ready]);
+  }, [visibleLayerKey, ready, retryVersion]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -325,7 +348,7 @@ export default function MapPanel({
     const map = mapRef.current;
     if (!ready || !map) return undefined;
     const visible = visibleLayers.filter(item => item.geometry_type !== 'Raster' && !item.preview_geojson);
-    if (visible.length === 0) { setWarning(''); return undefined; }
+    if (visible.length === 0) { setWarnings([]); return undefined; }
     const bounds = map.getBounds();
     const bbox = [
       Math.max(-180, bounds.getWest()), Math.max(-90, bounds.getSouth()),
@@ -338,16 +361,21 @@ export default function MapPanel({
         if (controller.signal.aborted) return null;
         const source = map.getSource(sourceId(item.id));
         if (source) source.setData(geojson);
-        return geojson.meta?.truncated ? `${item.name}: only first 10,000 matching features drawn` : null;
+        return geojson.meta?.truncated ? { id: item.id, name: item.name, filename: item.source_filename, type: 'partial', returned: geojson.meta.returned } : null;
       } catch (e) {
         if (e.name === 'AbortError') return null;
-        return `Could not load ${item.name}: ${e.message}`;
+        const match = String(e.message || '').match(/(?:API |Request failed \()(\d{3})/);
+        return { id: item.id, name: item.name, filename: item.source_filename, type: 'failed', status: match ? Number(match[1]) : null };
       }
     })).then(alerts => {
-      if (!controller.signal.aborted) setWarning(alerts.filter(Boolean).join(' • '));
+      if (!controller.signal.aborted) {
+        const next = alerts.filter(Boolean);
+        setWarnings(next);
+        setWarningsDismissed(false);
+      }
     });
     return () => controller.abort();
-  }, [featureLayerKey, ready, viewportVersion]);
+  }, [featureLayerKey, ready, viewportVersion, retryVersion]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -364,6 +392,17 @@ export default function MapPanel({
     }
   }, [zoomTarget, ready]);
 
+  const allWarnings = [...warnings, ...rasterWarnings, ...styleWarnings];
+  const retryLayers = () => {
+    setRasterWarnings([]);
+    const map = mapRef.current;
+    for (const item of layersRef.current.filter(entry => entry.is_visible && entry.geometry_type === 'Raster')) {
+      const source = map?.getSource(sourceId(item.id));
+      if (typeof source?.setTiles === 'function') source.setTiles([`${window.location.origin}/api/layers/${item.id}/tile/?v=${item.version}&bbox={bbox-epsg-3857}`]);
+    }
+    setRetryVersion(value => value + 1);
+  };
+
   return (
     <section className="map-shell">
       <div className="map-container" ref={containerRef} />
@@ -373,7 +412,26 @@ export default function MapPanel({
           <span>Dynamic WFS / WMS · legacy PostGIS</span>
         </div>
       )}
-      {warning && <div className="map-warning">{warning}</div>}
+      {allWarnings.length > 0 && !warningsDismissed && <div className="layer-alert" role="status" aria-live="polite">
+        <div className="layer-alert-heading"><div><strong>Some layers need attention</strong>
+          <p>{allWarnings.length} {allWarnings.length === 1 ? 'layer could' : 'layers could'} not be fully displayed.</p></div>
+          <button type="button" className="layer-alert-close" aria-label="Dismiss layer warning" onClick={() => setWarningsDismissed(true)}>×</button>
+        </div>
+        <div className="layer-alert-list">{allWarnings.map(item => <div className="layer-alert-item" key={`${item.type}-${item.id}`}>
+          <strong>{item.name}</strong>
+          <span>{item.type === 'partial'
+            ? `Only ${Number.isFinite(item.returned) ? item.returned.toLocaleString() : 'some'} matching features are displayed. Zoom in to see more.`
+            : item.type === 'raster' ? 'Some map tiles for this raster layer could not be loaded.'
+            : item.type === 'style' ? 'This layer could not be displayed because its map configuration failed.'
+            : item.status >= 500 ? 'The layer data service returned a server error.'
+            : item.status === 404 ? 'The layer data could not be found.'
+            : item.status === 401 || item.status === 403 ? 'Access to the layer data was denied.'
+            : 'The layer data could not be loaded.'}</span>
+          {item.filename && <small>Source file: {item.filename}</small>}
+        </div>)}</div>
+        {allWarnings.some(item => item.type !== 'partial') && <p className="layer-alert-note">Ask the technical team to check the backend logs. The exact cause and code file are not available in this message.</p>}
+        <button type="button" className="layer-alert-retry" onClick={retryLayers}>Retry layers</button>
+      </div>}
       {showEmptyNotice && layers.length === 0 && (
         <div className="empty-map-notice">
           <div className="empty-map-icon">◈</div>

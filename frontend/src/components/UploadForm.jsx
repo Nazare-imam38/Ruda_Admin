@@ -1,6 +1,9 @@
 import { useState, useEffect } from 'react';
 import { ArrowUpFromLine, FileArchive, FileCheck2, LoaderCircle } from 'lucide-react';
 import { api } from '../api';
+import LargeRasterUploader from './raster/LargeRasterUploader';
+import ServerRasterPublisher from './raster/ServerRasterPublisher';
+import { inferRasterType, rasterGroup, rasterLabel } from './raster/rasterConfig';
 
 const defaults = (preview) => ({
   style: { color: '#2563eb', line_width: 3, fill_opacity: .30, point_radius: 6, raster_opacity: 1 },
@@ -18,10 +21,15 @@ function Range({ name, value, min, max, step=1, change }) {
   return <div className="settings-field"><label>{name} <strong>{value}</strong></label><input type="range" min={min} max={max} step={step} value={value} onChange={e=>change(Number(e.target.value))}/></div>;
 }
 export default function UploadForm({ layers = [], onUploaded, notify, onPreview }) {
+  const [datasetType, setDatasetType] = useState('vector');
+  const [rasterWorkflow, setRasterWorkflow] = useState('upload');
   const [file, setFile] = useState(null);
   const [name, setName] = useState('');
   const [group, setGroup] = useState('Uploaded Layers');
   const [projectId, setProjectId] = useState('');
+  const [projectName, setProjectName] = useState('');
+  const [rasterType, setRasterType] = useState('other');
+  const [captureDate, setCaptureDate] = useState('');
   const [preview, setPreview] = useState(null);
   const [configuration, setConfiguration] = useState(defaults(null));
   const [busy, setBusy] = useState('');
@@ -48,6 +56,44 @@ const relationshipStarted = Object.values(relationship).some(Boolean);
   const edit=(k,v)=>setConfiguration(c=>({...c,[k]:v}));
   const style=(k,v)=>setConfiguration(c=>({...c,style:{...c.style,[k]:v}}));
   const raster = preview?.geometry_type === 'Raster';
+  const rasterSelected = datasetType === 'raster';
+  const expectedExtension = rasterSelected ? /\.(tif|tiff|ecw|jp2|img)$/i : /\.zip$/i;
+  const acceptFiles = rasterSelected ? '.tif,.tiff,.ecw,.jp2,.img' : '.zip';
+  const switchDatasetType = nextType => {
+    if (nextType === datasetType) return;
+    setDatasetType(nextType);
+    setRasterWorkflow('upload');
+    setFile(null); setName(''); setPreview(null); setBusy('');
+    setProjectId(''); setProjectName(''); setRasterType('other'); setCaptureDate('');
+    setGroup('Uploaded Layers'); setConfiguration(defaults(null));
+    setRelationship({ parent_layer_id: '', parent_field: '', child_field: '' });
+  };
+  const chooseFile = selected => {
+    setPreview(null);
+    if (selected && !expectedExtension.test(selected.name)) {
+      setFile(null);
+      notify(rasterSelected
+        ? 'Raster mode accepts GeoTIFF, ECW, JPEG2000 and ERDAS IMG files only.'
+        : 'Vector mode accepts Shapefile ZIP files only.', 'error');
+      return;
+    }
+    setFile(selected);
+    if (selected) {
+      setName(selected.name.replace(/\.(zip|tiff?|ecw|jp2|img)$/i, '').replaceAll('_', ' '));
+      if (rasterSelected) setRasterType(inferRasterType(selected.name));
+    }
+  };
+  const knownProjects = [...new Map(layers.filter(layer => layer.project_id != null && layer.publication?.raster_storage?.project_name)
+    .map(layer => [String(layer.project_id), layer.publication.raster_storage.project_name])).entries()];
+  const selectProject = (value) => {
+    setProjectId(value);
+    const registeredName = knownProjects.find(([id]) => id === String(value))?.[1];
+    setProjectName(registeredName || '');
+  };
+  const setNewRasterType = value => {
+    setRasterType(value);
+  };
+  const currentGroup = rasterSelected ? rasterGroup(rasterType) : group;
   const previewCount = preview?.preview_geojson?.features?.length ?? 0;
   const previewComplete = !!preview && previewCount === preview.feature_count;
   useEffect(()=>{
@@ -56,22 +102,30 @@ const relationshipStarted = Object.values(relationship).some(Boolean);
   useEffect(()=>()=>onPreview(null),[onPreview]);
   const makeFileForm=()=>{const d=new FormData();d.append('file',file);return d;};
   const inspect=async()=>{
+    if (rasterSelected || !file || !expectedExtension.test(file.name)) return;
     setBusy('preview');setPreview(null);
     try{const p=await api.preview(makeFileForm());setPreview(p);setConfiguration(defaults(p));}
     catch(e){notify(e.message,'error');}finally{setBusy('');}
   };
   const publish=async e=>{
     e.preventDefault();
-    if(!file||!preview||!name.trim())return;
-    const d=makeFileForm();d.append('name',name.trim());d.append('group',group);if(projectId)d.append('project_id',projectId);
-    if (relationshipStarted && !relationshipComplete) {
+    if (rasterSelected || rasterWorkflow !== 'upload' || !file || !expectedExtension.test(file.name) || !preview || !name.trim()) return;
+    const d=makeFileForm();d.append('name',name.trim());d.append('group',currentGroup);if(projectId)d.append('project_id',projectId);
+    if (rasterSelected) {
+      if (!projectId || !projectName.trim()) { notify('Raster uploads require Project ID and Project Name.', 'error'); return; }
+      if (rasterType === 'drone' && !captureDate) { notify('Drone imagery requires a capture date.', 'error'); return; }
+      d.append('project_name', projectName.trim());
+      d.append('raster_type', rasterType);
+      if (captureDate) d.append('capture_date', captureDate);
+    }
+    if (!rasterSelected && relationshipStarted && !relationshipComplete) {
   notify('Please select the parent layer, parent field and child field.', 'error');
   return;
 }
 
 const uploadConfiguration = {
   ...configuration,
-  relationship: relationshipComplete
+  relationship: !rasterSelected && relationshipComplete
     ? {
         ...relationship,
         type: 'many-to-one',
@@ -84,19 +138,77 @@ setBusy('publish');
     try{const created=await api.upload(d);notify(`${created.name} published through ${created.publication.kind.toUpperCase()}.`);setPreview(null);await onUploaded(created);}
     catch(e){notify(e.message,'error');}finally{setBusy('');}
   };
-  return <form className="upload-form" onSubmit={publish}>
-    <div className="upload-zone"><FileArchive size={25}/><strong>{file?file.name:'Choose a GIS dataset'}</strong><span>Shapefile ZIP or GeoTIFF</span>
-      <input type="file" disabled={!!busy} accept=".zip,.tif,.tiff" aria-label="Select dataset" onChange={e=>{const f=e.target.files?.[0]||null;setFile(f);setPreview(null);if(f)setName(f.name.replace(/\.(zip|tiff?)$/i,'').replaceAll('_',' '));}}/>
+  return <>
+    <div className="upload-form dataset-type-section" style={{paddingBottom:0}}>
+      <span className="field-label" id="dataset-type-title">Select dataset type</span>
+      <div className="dataset-type-options" role="radiogroup" aria-labelledby="dataset-type-title">
+        <label className={`dataset-type-option ${!rasterSelected ? 'selected' : ''}`}>
+          <input type="radio" name="upload-dataset-type" value="vector" checked={!rasterSelected}
+            onChange={() => switchDatasetType('vector')} />
+          <span><strong>Vector Data</strong><small>Shapefile ZIP · WFS</small></span>
+        </label>
+        <label className={`dataset-type-option ${rasterSelected ? 'selected' : ''}`}>
+          <input type="radio" name="upload-dataset-type" value="raster" checked={rasterSelected}
+            onChange={() => switchDatasetType('raster')} />
+          <span><strong>Raster Data</strong><small>GeoTIFF / imagery · GDAL + WMS</small></span>
+        </label>
+      </div>
+      <p className="form-hint" role="status">{rasterSelected
+        ? 'Raster mode: only raster uploads and raster publishing tools are enabled.'
+        : 'Vector mode: only Shapefile ZIP uploads are enabled. Raster controls are unavailable.'}</p>
+      {rasterSelected && <>
+        <label className="field-label" htmlFor="raster-publishing-workflow">Raster publishing workflow</label>
+        <select id="raster-publishing-workflow" value={rasterWorkflow}
+          onChange={e => {setRasterWorkflow(e.target.value);setPreview(null);setFile(null);}}>
+          <option value="upload">Upload raster → GDAL inspection → approve → GeoServer WMS</option>
+          <option value="server">Publish a GeoTIFF already on the GIS server</option>
+          <option value="geoserver">Register an existing GeoServer WMS raster</option>
+        </select>
+      </>}
+    </div>
+    {rasterSelected && rasterWorkflow !== 'upload' ? <ServerRasterPublisher key={rasterWorkflow} mode={rasterWorkflow} layers={layers}
+      onUploaded={onUploaded} notify={notify} /> :
+    <form className="upload-form" onSubmit={publish}>
+    <div className="upload-zone"><FileArchive size={25}/>
+      <strong>{file ? file.name : rasterSelected ? 'Choose a raster dataset' : 'Choose a vector dataset'}</strong>
+      <span>{rasterSelected ? 'GeoTIFF, ECW, JPEG2000 or ERDAS IMG' : 'Shapefile ZIP only (maximum 40 MB)'}</span>
+      <input key={datasetType} type="file" disabled={!!busy} accept={acceptFiles}
+        aria-label={rasterSelected ? 'Select raster file' : 'Select vector Shapefile ZIP'}
+        onChange={e => chooseFile(e.target.files?.[0] || null)}/>
     </div>
     <label className="field-label">Layer name</label><input required maxLength={120} value={name} onChange={e=>setName(e.target.value)}/>
-    <label className="field-label">Layer group</label><select value={group} onChange={e=>setGroup(e.target.value)}>
-      {['Uploaded Layers','MASTERPLAN','ADMINISTRATIVE','BASE DATA','Hydrology','Private Housing Schemes','Drone Imagery','Change Detection','Topographic'].map(g=><option key={g}>{g}</option>)}
-    </select>
-    <p className="form-hint">GIS Metaverse placement: <b>Layer group</b> controls the category shown in the new Metaverse Layers panel; <b>Project ID</b> controls its project filter. Visible layers are displayed automatically after publishing.</p>
-    <label className="field-label">Project ID (optional)</label><input type="number" min="1" value={projectId} onChange={e=>setProjectId(e.target.value)}/>
-    <button className="button secondary full" type="button" disabled={!!busy||!file} onClick={inspect}>{busy==='preview'?<LoaderCircle className="spin" size={15}/>:<FileCheck2 size={15}/>} Inspect dataset</button>
-    {preview&&<>
-      <div className="preview-card"><strong>Validated · {raster?'WMS raster':'WFS vector'}</strong><div>{raster?`${preview.raster.width} × ${preview.raster.height} pixels · ${preview.raster.bands} bands`:`${preview.feature_count.toLocaleString()} ${preview.geometry_type} features`}</div><div>CRS: {preview.source_crs}</div><div>{raster?'Raster preview appears on map after publishing.':previewComplete?`Map preview: all ${previewCount.toLocaleString()} of ${preview.feature_count.toLocaleString()} features included.`:`Partial preview: ${previewCount.toLocaleString()} of ${preview.feature_count.toLocaleString()} features included. The preview limit does not restrict publication.`}</div></div>
+    {rasterSelected ? <>
+      <label className="field-label">Raster category</label>
+      <select aria-label="Raster category" value={rasterType} onChange={e=>setNewRasterType(e.target.value)}>
+        <option value="dsm">DSM — Digital Surface Model</option>
+        <option value="dtm">DTM — Digital Terrain Model</option>
+        <option value="drone">Drone Imagery — dated aerial survey</option>
+        <option value="ortho">Orthomosaic / Orthophoto</option>
+        <option value="other">Other georeferenced raster</option>
+      </select>
+      <p className="form-hint">GIS Metaverse placement: <b>{rasterGroup(rasterType)}</b> → {rasterLabel(rasterType)}. The project association is saved as layer metadata; files are not archived by project.</p>
+    </> : <>
+      <label className="field-label">Layer group</label><select value={group} onChange={e=>setGroup(e.target.value)}>
+        {['Uploaded Layers','MASTERPLAN','ADMINISTRATIVE','BASE DATA','Hydrology','Private Housing Schemes','Drone Imagery','Change Detection','Topographic'].map(g=><option key={g}>{g}</option>)}
+      </select>
+      <p className="form-hint">GIS Metaverse placement: Layer group and optional Project ID control where this vector layer appears.</p>
+    </>}
+    <label className="field-label">Project ID {rasterSelected ? '(required)' : '(optional)'}</label>
+    <input type="number" min="1" required={rasterSelected} value={projectId} onChange={e=>selectProject(e.target.value)} list="raster-existing-projects"/>
+    <datalist id="raster-existing-projects">{knownProjects.map(([id, title]) => <option key={id} value={id} label={`${title} (Project ${id})`}/>)}</datalist>
+    {rasterSelected && <>
+      <label className="field-label">Project name (used for GIS Metaverse grouping)</label>
+      <input type="text" required maxLength={120} value={projectName} placeholder="e.g. Chahar Bagh" onChange={e=>setProjectName(e.target.value)} />
+      <p className="form-hint">Example: Chahar Bagh → Project 45 → DSM. The final raster is held in central GeoServer-accessible storage, not in a project archive.</p>
+      <label className="field-label">Raster capture / survey date {rasterType === 'drone' ? '(required)' : '(optional)'}</label>
+      <input type="date" required={rasterType === 'drone'} value={captureDate} onChange={e=>setCaptureDate(e.target.value)} />
+    </>}
+    {rasterSelected && file && <LargeRasterUploader file={file} name={name} projectId={projectId}
+      projectName={projectName} rasterType={rasterType} captureDate={captureDate}
+      onUploaded={onUploaded} notify={notify} />}
+    {!rasterSelected && <button className="button secondary full" type="button" disabled={!!busy||!file} onClick={inspect}>{busy==='preview'?<LoaderCircle className="spin" size={15}/>:<FileCheck2 size={15}/>} Inspect dataset</button>}
+    {!rasterSelected && preview&&<>
+      <div className="preview-card"><strong>Validated · {raster?'WMS raster':'WFS vector'}</strong><div>{raster?`${preview.raster.width} × ${preview.raster.height} pixels · ${preview.raster.bands} bands · ${preview.raster.driver}`:`${preview.feature_count.toLocaleString()} ${preview.geometry_type} features`}</div><div>CRS: {preview.source_crs}</div><div>{raster?'Raster preview appears on map after publishing.':previewComplete?`Map preview: all ${previewCount.toLocaleString()} of ${preview.feature_count.toLocaleString()} features included.`:`Partial preview: ${previewCount.toLocaleString()} of ${preview.feature_count.toLocaleString()} features included. The preview limit does not restrict publication.`}</div></div>
       <div className="section-heading"><strong>Configure before publishing</strong></div>
       {!raster && (
   <>
@@ -173,6 +285,9 @@ setBusy('publish');
       </>}
       <button className="button primary full" type="submit" disabled={!!busy}>{busy==='publish'?<LoaderCircle className="spin" size={16}/>:<ArrowUpFromLine size={16}/>} {busy==='publish'?'Processing and publishing…':'Publish to GeoServer'}</button>
     </>}
-    <p className="form-hint">Phase 1 lab: ordinary vectors and rasters. ZIP ≤40 MB / 50,000 features; GeoTIFF ≤250 MB. Linked cadastral upload is not yet enabled.</p>
-  </form>;
+    <p className="form-hint">{rasterSelected
+      ? 'Raster uploads use resumable transfer, GDAL inspection, approval, and GeoServer WMS publishing. The backend uses its native server-side Windows path.'
+      : 'Vector ZIP uploads use inspection, attribute configuration, and GeoServer WFS publication. Raster upload and GDAL controls are disabled in Vector mode.'}</p>
+  </form>}
+  </>;
 }

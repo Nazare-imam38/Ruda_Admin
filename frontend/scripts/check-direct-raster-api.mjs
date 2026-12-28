@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+const calls = [];
+globalThis.fetch = async (url, options = {}) => {
+  calls.push({url:String(url), method:options.method || 'GET', body: options.body});
+  if(String(url).startsWith('/api/server-rasters/files/')) return Response.json({files:[{relative_path:'projects/chahar-bagh/project-45/dsm/dsm.tif'}]});
+  if(String(url).includes('/api/server-rasters/')) return Response.json({id:'123', name:'DSM', publication:{kind:'wms'}});
+  throw new Error(`Unexpected URL ${url}`);
+};
+const {api} = await import('../src/api.js');
+const params = {project_id:45, project_name:'Chahar Bagh', raster_type:'dsm'};
+const files = await api.serverRasterFiles(params);
+assert.equal(files.files.length, 1);
+const published = await api.publishServerRaster({...params, relative_path:files.files[0].relative_path,name:'DSM'});
+assert.equal(published.publication.kind, 'wms');
+const existing = await api.registerGeoServerRaster({...params,coverage_name:'Chahar_Bagh_DSM',name:'DSM existing'});
+assert.equal(existing.publication.kind,'wms');
+assert.equal(calls.length,3);
+assert.match(calls[0].url,/project_name=Chahar\+Bagh/);
+assert.equal(calls[1].method,'POST');
+assert.equal(JSON.parse(calls[2].body).coverage_name,'Chahar_Bagh_DSM');
+console.log('PASS: server file discovery, direct WMS publication, existing WMS registration API contracts');

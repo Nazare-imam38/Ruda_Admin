@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Compass,
@@ -15,6 +15,7 @@ import {
   Map,
 } from 'lucide-react';
 import { api } from '../api';
+import { CATEGORY_PALETTE, styleMode } from '../symbology';
 
 const TABS = [
   { id: 'labels', name: 'Labels', icon: Tags },
@@ -84,8 +85,20 @@ export default function LayerSettings({
   const [tab, setTab] = useState(isRaster ? 'appearance' : 'labels');
   const [busy, setBusy] = useState(false);
   const [replacing, setReplacing] = useState(false);
+  const [categoryLoading, setCategoryLoading] = useState(false);
+  const [categoryMessage, setCategoryMessage] = useState('');
+  const [categoryCandidates, setCategoryCandidates] = useState([]);
+  const [categorySearch, setCategorySearch] = useState('');
+  const [manualCategory, setManualCategory] = useState('');
+  const categoryRequestRef = useRef(0);
 
   useEffect(() => {
+    categoryRequestRef.current += 1;
+    setCategoryLoading(false);
+    setCategoryMessage('');
+    setManualCategory('');
+    setCategoryCandidates([]);
+    setCategorySearch('');
     setDraft({
       name: layer.name,
       group: layer.group,
@@ -101,10 +114,12 @@ export default function LayerSettings({
 
       style: {
         color: layer.style?.color || '#2563eb',
+        render_mode: styleMode(layer),
         fill_opacity: layer.style?.fill_opacity ?? 0.3,
         line_width: layer.style?.line_width ?? 3,
         point_radius: layer.style?.point_radius ?? 6,
         raster_opacity: layer.style?.raster_opacity ?? 1,
+        categorized: layer.style?.categorized ?? null,
       },
 
       relationship: {
@@ -144,6 +159,99 @@ export default function LayerSettings({
       style: { ...d.style, [key]: value },
     }));
 
+  // Categories are based on *source attribute* values. They are not restricted
+  // by which fields happen to be enabled in the attribute table/popup.
+  const categorized = draft.style?.categorized;
+  const renderMode = draft.style?.render_mode || 'single';
+  const isIdentifierField = /(^|[_\s])(gid|fid|oid|id|uuid|objectid|khasra_no|cnic|nic)([_\s]|$)/i.test(categorized?.field || '');
+  const selectedCategoryValues = new Set((categorized?.categories || []).map(item => item.value));
+  const categoryCandidatesShown = categoryCandidates.filter(item =>
+    item.value.toLocaleLowerCase().includes(categorySearch.trim().toLocaleLowerCase())
+  );
+  const changeSymbologyMode = mode => {
+    categoryRequestRef.current += 1;
+    setCategoryLoading(false);
+    setCategoryMessage('');
+    setCategoryCandidates([]);
+    setDraft(current => {
+      const previous = current.style?.categorized;
+      const validExisting = previous?.field && previous?.categories?.length;
+      return { ...current, style: {
+        ...current.style,
+        render_mode: mode,
+        categorized: mode === 'categorized'
+          ? (previous || { field: '', categories: [], default_color: '#9ca3af' })
+          : (validExisting ? previous : null),
+      } };
+    });
+  };
+  const changeCategoryField = field => {
+    categoryRequestRef.current += 1;
+    setCategoryLoading(false);
+    setCategoryMessage('');
+    setCategoryCandidates([]);
+    setCategorySearch('');
+    editStyle('categorized', { field, categories: [], default_color: '#9ca3af' });
+  };
+  const generateCategories = async () => {
+    const field = categorized?.field;
+    if (!field) return;
+    const requestId = ++categoryRequestRef.current;
+    setCategoryLoading(true);
+    setCategoryMessage('');
+    setCategoryCandidates([]);
+    try {
+      const response = await api.fieldValues(layer.id, field);
+      if (requestId !== categoryRequestRef.current) return;
+      const values = (response?.values || []).map(entry => ({
+        value: String(entry.value ?? ''), count: entry.count,
+      }));
+      // Discovery does NOT select values automatically. The user explicitly
+      // chooses just the categories that should receive unique colors.
+      setCategoryCandidates(values);
+      setCategoryMessage(response.truncated
+        ? `${values.length} common values loaded (incomplete scan/limit). Choose only meaningful categories or add one manually.`
+        : `${values.length} unique values found. Choose only those you want to color; other values stay neutral.`);
+    } catch (e) {
+      if (requestId === categoryRequestRef.current) setCategoryMessage(`Could not read values: ${e.message}`);
+    } finally {
+      if (requestId === categoryRequestRef.current) setCategoryLoading(false);
+    }
+  };
+  const toggleCategory = value => setDraft(current => {
+    const previous = current.style.categorized;
+    const entries = previous?.categories || [];
+    const exists = entries.some(entry => entry.value === value);
+    if (!exists && entries.length >= 100) return current;
+    return { ...current, style: { ...current.style, categorized: {
+      ...previous,
+      categories: exists ? entries.filter(entry => entry.value !== value) : [
+        ...entries, { value, color: CATEGORY_PALETTE[entries.length % CATEGORY_PALETTE.length] },
+      ],
+    } } };
+  });
+  const changeCategoryColor = (value, color) => setDraft(current => ({
+    ...current, style: { ...current.style, categorized: {
+      ...current.style.categorized,
+      categories: (current.style.categorized?.categories || []).map(entry =>
+        entry.value === value ? { ...entry, color } : entry),
+    } },
+  }));
+  const addManualCategory = () => {
+    const value = manualCategory.trim();
+    const existing = categorized?.categories || [];
+    if (!categorized?.field || existing.some(item => item.value === value) || existing.length >= 100) return;
+    setDraft(current => ({ ...current, style: { ...current.style, categorized: {
+      ...current.style.categorized,
+      categories: [...existing, { value, color: CATEGORY_PALETTE[existing.length % CATEGORY_PALETTE.length] }],
+    } } }));
+    setManualCategory('');
+  };
+  const removeCategory = value => editStyle('categorized', {
+    ...categorized,
+    categories: categorized.categories.filter(entry => entry.value !== value),
+  });
+
   // Available parent layers
   const parentLayers = layers.filter(
     item =>
@@ -182,6 +290,12 @@ export default function LayerSettings({
   // Save configuration
   const save = async () => {
     const relation = draft.relationship || {};
+    if (draft.style?.render_mode === 'categorized' &&
+        (!draft.style.categorized?.field || !draft.style.categorized?.categories?.length)) {
+      notify('Choose a symbology field and generate at least one category before saving.', 'error');
+      setTab('appearance');
+      return;
+    }
 
     if (
       relation.parent_layer_id &&
@@ -852,7 +966,78 @@ export default function LayerSettings({
                   <span>{draft.style?.color || '#2563eb'}</span>
                 </div>
 
-                {layer.geometry_type === 'Polygon' && (
+                <div className="section-separator" />
+                <div className="section-heading"><Palette size={16}/><strong>Vector display method</strong></div>
+                <p className="settings-help">You do not have to symbolize every attribute or every value. Choose a suitable display method for this layer.</p>
+                <div className="settings-field">
+                  <label>Rendering method</label>
+                  <select value={renderMode} onChange={e => changeSymbologyMode(e.target.value)}>
+                    <option value="single">Single color (entire layer)</option>
+                    <option value="categorized">Categorized (selected attribute values only)</option>
+                    {layer.geometry_type === 'Polygon' && <option value="outline">Boundary outline only (no fill)</option>}
+                    <option value="none">No map symbol (data/attributes only)</option>
+                  </select>
+                </div>
+                {renderMode === 'outline' && <p className="settings-help">Boundary polygon: display the outline using the layer color and line width, with no polygon fill. No field selection is required.</p>}
+                {renderMode === 'none' && <p className="settings-help">This layer remains in the catalog and its attribute table is accessible, but its geometry and labels are not drawn on the map.</p>}
+                {renderMode === 'categorized' && categorized && <>
+                  <div className="settings-field">
+                    <label>Attribute field (optional until you choose categorized styling)</label>
+                    <select value={categorized.field || ''} onChange={e => changeCategoryField(e.target.value)}>
+                      <option value="">Choose a meaningful field (e.g. LandUse, Status)</option>
+                      {(layer.field_names || []).map(field => <option key={field} value={field}>{field}</option>)}
+                    </select>
+                  </div>
+                  {isIdentifierField && <p className="settings-help">This looks like a unique identifier field. Land-use/status fields are usually more useful than per-feature IDs; you can still use it if intentional.</p>}
+                  <button type="button" className="button secondary full" disabled={!categorized.field || categoryLoading}
+                    onClick={generateCategories}>
+                    {categoryLoading ? 'Reading values…' : 'Find available values (do not auto-assign)'}
+                  </button>
+                  {categoryMessage && <p className="settings-help" role="status">{categoryMessage}</p>}
+                  {categoryCandidates.length > 0 && <div className="category-symbol-list" aria-label="Available values for selective categorization">
+                    <strong>Choose values to color · {selectedCategoryValues.size} selected</strong>
+                    {categoryCandidates.length > 12 && <input type="search" aria-label="Search category values"
+                      placeholder="Search values" value={categorySearch} onChange={e => setCategorySearch(e.target.value)}/>}
+                    <div className="category-scroll">
+                      {categoryCandidatesShown.map(entry => <div className="category-symbol-row" key={entry.value}>
+                        <input type="checkbox" checked={selectedCategoryValues.has(entry.value)}
+                          aria-label={`Include ${entry.value || '(No value)'}`} onChange={() => toggleCategory(entry.value)}/>
+                        <span title={entry.value || '(No value)'}>{entry.value || '(No value)'}
+                          {entry.count != null ? ` (${entry.count})` : ''}</span>
+                        {selectedCategoryValues.has(entry.value) && <input type="color"
+                          aria-label={`Color for ${entry.value || '(No value)'}`}
+                          value={categorized.categories.find(item => item.value === entry.value)?.color || '#2563eb'}
+                          onChange={e => changeCategoryColor(entry.value, e.target.value)}/>}
+                      </div>)}
+                    </div>
+                  </div>}
+                  {categorized.categories?.some(entry => !categoryCandidates.some(item => item.value === entry.value)) && <div className="category-symbol-list">
+                    <strong>Other selected values</strong>
+                    {(categorized.categories || []).filter(entry => !categoryCandidates.some(item => item.value === entry.value)).map(entry =>
+                      <div className="category-symbol-row" key={entry.value}>
+                        <input type="color" aria-label={`Color for ${entry.value || '(No value)'}`}
+                          value={entry.color} onChange={e => changeCategoryColor(entry.value, e.target.value)}/>
+                        <span>{entry.value || '(No value)'}</span>
+                        <button type="button" aria-label={`Remove ${entry.value || '(No value)'}`} onClick={() => removeCategory(entry.value)}><X size={14}/></button>
+                      </div>)}
+                  </div>}
+                  {categorized.field && <div className="category-manual-row">
+                    <input value={manualCategory} maxLength={255} aria-label="Additional category value"
+                      placeholder="Add one value manually" onChange={e => setManualCategory(e.target.value)}/>
+                    <button type="button" className="button secondary" onClick={addManualCategory}
+                      disabled={!manualCategory.trim() || categorized.categories?.length >= 100}>Add</button>
+                  </div>}
+                  <div className="settings-field color-field">
+                    <label>Other / unassigned values (neutral color)</label>
+                    <input type="color" aria-label="Other category color"
+                      value={categorized.default_color || '#9ca3af'}
+                      onChange={e => editStyle('categorized', { ...categorized, default_color: e.target.value })}/>
+                    <span>{categorized.default_color || '#9ca3af'}</span>
+                  </div>
+                  <p className="settings-help">Only checked values get individual colors. Unassigned values use the neutral color. No attributes are modified.</p>
+                </>}
+
+                {layer.geometry_type === 'Polygon' && renderMode !== 'outline' && renderMode !== 'none' && (
                   <div className="settings-field">
                     <label>
                       Fill opacity{' '}
@@ -872,7 +1057,7 @@ export default function LayerSettings({
                   </div>
                 )}
 
-                {layer.geometry_type !== 'Point' ? (
+                {renderMode === 'none' ? null : layer.geometry_type !== 'Point' ? (
                   <div className="settings-field">
                     <label>
                       Line width{' '}

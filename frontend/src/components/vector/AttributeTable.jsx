@@ -11,7 +11,7 @@ import {
   Link2,
   Search,
 } from 'lucide-react';
-import { api } from '../api';
+import { api } from '../../api';
 
 export default function AttributeTable({ layer, layers = [], onClose }) {
   const [page, setPage] = useState(1);
