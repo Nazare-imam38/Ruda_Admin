@@ -8,8 +8,8 @@ import MapPanel from '../../components/MapPanel';
 import ParcelPanel from '../../src/pages/Mapview/ParcelPanel.jsx';
 import LandFilters from './components/LandFilters';
 import LandSubHeader from './components/LandSubHeader';
-import LayerManager from './components/LayerManager';
-import LeftToolbar from './components/LeftToolbar';
+import LayerManager from './components/LeftToolbar/LayerManager';
+import LeftToolbar from './components/LeftToolbar/LeftToolbar';
 import BoundaryAttributeTable from './components/AdministrativeBoundaries/BoundaryAttributeTable';
 import { matchesVerificationStatus } from './components/AdministrativeBoundaries/boundaryStatus';
 
@@ -210,8 +210,13 @@ export default function LandInformation() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [activeTool, setActiveTool] = useState(null);
+  const [measurementTool, setMeasurementTool] = useState(null);
   const [layerManagerOpen, setLayerManagerOpen] = useState(false);
-  const [verificationStatus, setVerificationStatus] = useState('verified');
+  const [basemap, setBasemap] = useState('streets');
+  const [drawAOIEnabled, setDrawAOIEnabled] = useState(false);
+  const [aoiPoints, setAoiPoints] = useState([]);
+  const [aoiComplete, setAoiComplete] = useState(false);
+  const [verificationStatus, setVerificationStatus] = useState(['verified']);
   const [attributeLayerId, setAttributeLayerId] = useState(null);
   const originalBoundaryLayers = useRef(new Map());
   const districtZoomTarget = useRef(null);
@@ -638,7 +643,7 @@ export default function LandInformation() {
         setZoomTarget({
           bbox,
           padding: 28,
-          maxZoom: 16,
+          maxZoom: 15.3,
           duration: 250,
           token: Date.now(),
         });
@@ -934,7 +939,7 @@ export default function LandInformation() {
           label_field: parcelSource?.field || layer.label_field,
           label_min_zoom: 14,
           label_size: 12,
-          label_allow_overlap: true,
+          label_allow_overlap: false,
           land_information: {
             ...layer.land_information,
             boundary_color: selectedParcel
@@ -974,6 +979,16 @@ export default function LandInformation() {
             showStatusBanner={false}
             showLandControls
             verificationStatus={verificationStatus}
+            measurementTool={measurementTool}
+            basemap={basemap}
+            drawAOIEnabled={drawAOIEnabled}
+            aoiPoints={aoiPoints}
+            aoiComplete={aoiComplete}
+            onAOIPointsChange={setAoiPoints}
+            onAOIComplete={() => {
+              setAoiComplete(true);
+              setDrawAOIEnabled(false);
+            }}
             onFeatureClick={handleMapFeatureClick}
             featurePopupDismissSignal={featurePopupDismissSignal}
             initialCenter={LAND_MAP_CENTER}
@@ -997,11 +1012,9 @@ export default function LandInformation() {
           <LeftToolbar
             activeTool={activeTool}
             onToolChange={tool => {
-              if (tool === 'upload') {
-                window.location.assign('/');
-                return;
-              }
               setActiveTool(tool);
+              if (tool !== 'tools') setMeasurementTool(null);
+              if (tool !== 'aoi') setDrawAOIEnabled(false);
               setLayerManagerOpen(tool === 'layers' ? open => !open : true);
               if (tool === 'mauza') {
                 setLayers(current =>
@@ -1039,15 +1052,54 @@ export default function LandInformation() {
               layers={layers}
               loading={loading}
               activeTool={activeTool}
-              onClose={() => setLayerManagerOpen(false)}
+              onClose={() => {
+                setLayerManagerOpen(false);
+                setMeasurementTool(null);
+                setDrawAOIEnabled(false);
+              }}
               onLayerChange={updateLayer}
               verificationStatus={verificationStatus}
               onVerificationStatusChange={status => {
-                setVerificationStatus(status);
+                setVerificationStatus(current =>
+                  current.includes(status)
+                    ? current.filter(item => item !== status)
+                    : [...current, status]
+                );
                 setAttributeLayerId(null);
               }}
               selectedNamesByLayer={selectedNamesByLayer}
               onOpenAttributes={openLayerAttributes}
+              measurementTool={measurementTool}
+              onMeasurementToolChange={tool => setMeasurementTool(current =>
+                current === tool ? null : tool
+              )}
+              basemap={basemap}
+              onBasemapChange={setBasemap}
+              drawAOIEnabled={drawAOIEnabled}
+              aoiVertexCount={aoiPoints.length}
+              onDrawAOIToggle={() => {
+                if (!drawAOIEnabled) {
+                  setAoiPoints([]);
+                  setAoiComplete(false);
+                  setDrawAOIEnabled(true);
+                } else {
+                  setDrawAOIEnabled(false);
+                }
+              }}
+              onDrawAOIFinish={() => {
+                if (aoiPoints.length >= 3) {
+                  setAoiComplete(true);
+                  setDrawAOIEnabled(false);
+                }
+              }}
+              onDrawAOIClear={() => {
+                setDrawAOIEnabled(false);
+                setAoiPoints([]);
+                setAoiComplete(false);
+              }}
+              onImportLayer={layer => {
+                setLayers(current => [...current, layer]);
+              }}
             />
           )}
 

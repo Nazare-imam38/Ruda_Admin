@@ -24,9 +24,10 @@ export function rudaTableName(layer) {
 }
 
 export function matchesVerificationStatus(layer, status) {
+  const selectedStatuses = Array.isArray(status) ? status : [status];
   const level = administrativeLevel(layer);
   if (level !== 'Mauza' && level !== 'Khasra') return true;
 
   const isRudaLayer = Boolean(rudaTableName(layer));
-  return status === 'unverified' ? isRudaLayer : !isRudaLayer;
+  return selectedStatuses.includes(isRudaLayer ? 'unverified' : 'verified');
 }

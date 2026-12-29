@@ -4,9 +4,15 @@ import {
   ChevronUp,
   Grid2X2,
   Layers3,
+  Pentagon,
   X,
 } from 'lucide-react';
-import AdministrativeBoundaryList from './AdministrativeBoundaries/AdministrativeBoundaryList';
+import AdministrativeBoundaryList from './AdministrativeBoundaryList';
+import Toolbox from './Toolbox';
+import DrawAOIPanel from './DrawAOIPanel';
+import RasterDataPanel from './RasterDataPanel';
+import BasemapPanel from './BasemapPanel';
+import ImportDataPanel from './ImportDataPanel';
 
 const DEFAULT_COLORS = ['#d99a00', '#2865b0', '#131313', '#23a65b', '#758b00', '#a8600d'];
 
@@ -92,6 +98,16 @@ export default function LayerManager({
   onVerificationStatusChange,
   selectedNamesByLayer,
   onOpenAttributes,
+  measurementTool,
+  onMeasurementToolChange,
+  basemap,
+  onBasemapChange,
+  drawAOIEnabled,
+  aoiVertexCount,
+  onDrawAOIToggle,
+  onDrawAOIFinish,
+  onDrawAOIClear,
+  onImportLayer,
 }) {
   const [expanded, setExpanded] = useState(true);
 
@@ -108,25 +124,29 @@ export default function LayerManager({
       : activeTool === 'mauza'
         ? sortedLayers.filter(layer => /mauza/i.test(layer.name))
       : sortedLayers;
-  const heading = activeTool === 'imagery'
-    ? 'Map Imagery'
-    : activeTool === 'boundaries'
-      ? 'Administrative Boundaries'
-      : activeTool === 'mauza'
-        ? 'Mauza Boundary'
-      : activeTool === 'tools'
-        ? 'Map Tools'
-        : 'Layer Manager';
+  const heading = {
+    imagery: 'Raster Data',
+    aoi: 'Draw AOI',
+    basemap: 'Basemap',
+    upload: 'Import Data',
+    boundaries: 'Administrative Boundaries',
+    mauza: 'Mauza Boundary',
+    tools: 'Map Tools',
+  }[activeTool] || 'Layer Manager';
 
   return (
     <aside
-      className="absolute left-[58px] top-5 z-20 flex max-h-[calc(100%-2.5rem)] w-[278px] max-w-[calc(100%-5rem)] flex-col overflow-hidden rounded-xl border border-emerald-800 bg-[#062d24]/[0.97] text-slate-100 shadow-2xl ring-1 ring-black/10 max-sm:left-[58px] max-sm:top-[108px] max-sm:max-h-[calc(100%-7rem)] max-sm:w-[min(278px,calc(100%-4.25rem))]"
+      className="absolute left-[56px] top-5 z-20 flex max-h-[calc(100%-2.5rem)] w-[280px] max-w-[calc(100%-5rem)] flex-col overflow-hidden rounded-xl border border-emerald-800 bg-[#062d24]/[0.97] text-slate-100 shadow-2xl ring-1 ring-black/10 max-sm:left-[56px] max-sm:top-[108px] max-sm:max-h-[calc(100%-7rem)] max-sm:w-[min(280px,calc(100%-4.25rem))]"
       aria-label="Layer manager"
     >
       <div className="flex h-[48px] shrink-0 items-center justify-between border-b border-emerald-900 px-3.5">
         <div className="flex items-center gap-2.5">
-          <Layers3 size={18} className="text-emerald-200" />
-          <h2 className="text-sm font-bold uppercase tracking-wide">{heading}</h2>
+          {activeTool === 'layers' || activeTool === 'boundaries' || activeTool === 'mauza'
+            ? <Layers3 size={18} className="text-emerald-200" />
+            : activeTool === 'aoi'
+              ? <Pentagon size={17} className="text-[#9be37b]" />
+              : null}
+          <h2 className="text-sm font-bold uppercase tracking-wide">{activeTool === 'tools' ? 'Toolbox' : heading}</h2>
         </div>
         <button
           type="button"
@@ -138,7 +158,27 @@ export default function LayerManager({
         </button>
       </div>
 
-      {activeTool === 'layers' || activeTool === 'boundaries' || activeTool === 'mauza' ? (
+      {activeTool === 'tools' ? (
+        <Toolbox
+          measurementTool={measurementTool}
+          onMeasurementToolChange={onMeasurementToolChange}
+        />
+      ) : activeTool === 'aoi' ? (
+        <DrawAOIPanel
+          enabled={drawAOIEnabled}
+          vertexCount={aoiVertexCount}
+          canFinish={aoiVertexCount >= 3}
+          onToggle={onDrawAOIToggle}
+          onFinish={onDrawAOIFinish}
+          onClear={onDrawAOIClear}
+        />
+      ) : activeTool === 'imagery' ? (
+        <RasterDataPanel layers={layers} onLayerChange={onLayerChange} />
+      ) : activeTool === 'basemap' ? (
+        <BasemapPanel basemap={basemap} onBasemapChange={onBasemapChange} />
+      ) : activeTool === 'upload' ? (
+        <ImportDataPanel onImported={onImportLayer} />
+      ) : activeTool === 'layers' || activeTool === 'boundaries' || activeTool === 'mauza' ? (
         <AdministrativeBoundaryList
           layers={activeTool === 'mauza'
             ? layers.filter(layer => /mauza/i.test(layer.name))

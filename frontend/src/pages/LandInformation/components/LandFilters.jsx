@@ -194,7 +194,7 @@ function FilterDropdown({
       : `${selected.length} selected`;
 
   return (
-    <div className="relative w-[150px] shrink-0">
+    <div className="relative w-[120px] shrink-0">
       <button
         type="button"
         className="flex h-[43px] w-full items-center justify-between rounded-lg border border-slate-300 bg-white px-2.5 text-left text-slate-700 shadow-sm outline-none transition hover:border-emerald-500 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 disabled:cursor-not-allowed disabled:opacity-70"
@@ -742,6 +742,7 @@ export default function LandFilters({
       : [...selectedMauzas, option];
 
     setSelectedMauzas(updated);
+    setOpenDropdown('');
     setSelectedParcel(null);
     onParcelSelectionChange?.(null);
     if (!updated.length) {
@@ -760,7 +761,7 @@ export default function LandFilters({
   }
 
   return (
-    <div className="flex items-center gap-2 rounded-xl bg-[#064536]/95 p-2 shadow-xl ring-1 ring-white/15 max-[1100px]:w-full max-[1100px]:flex-wrap max-[1100px]:gap-1.5 max-[1100px]:p-1.5 max-sm:w-[min(100%,520px)] max-sm:flex-wrap">
+    <div className="flex items-center gap-2 rounded-xl bg-[#0f3d2e]/95 p-2 shadow-xl ring-1 ring-white/15 max-[1100px]:w-full max-[1100px]:flex-wrap max-[1100px]:gap-1.5 max-[1100px]:p-1.5 max-sm:w-[min(100%,520px)] max-sm:flex-wrap">
       <FilterDropdown
         id="land-district"
         label="District"

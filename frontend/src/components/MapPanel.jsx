@@ -3,32 +3,61 @@ import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './layer-warnings.css';
 import { api } from '../api';
+import { BASEMAPS } from '../pages/LandInformation/components/LeftToolbar/mapBasemaps';
 
 const STYLE = {
   version: 8,
-  name: 'OpenStreetMap',
+  name: 'RUDA Land Information basemaps',
   glyphs: 'https://protomaps.github.io/basemaps-assets/fonts/{fontstack}/{range}.pbf',
-  sources: {
-    osm: {
-      type: 'raster', tileSize: 256,
-      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-      attribution: '&copy; OpenStreetMap contributors',
-    },
-  },
-  layers: [{ id: 'osm-base', type: 'raster', source: 'osm' }],
+  sources: Object.fromEntries(BASEMAPS.map(item => [
+    `basemap-${item.id}`,
+    { type: 'raster', tileSize: 256, tiles: item.tiles, attribution: item.attribution },
+  ])),
+  layers: BASEMAPS.map(item => ({
+    id: `basemap-${item.id}`,
+    type: 'raster',
+    source: `basemap-${item.id}`,
+    layout: { visibility: item.id === 'streets' ? 'visible' : 'none' },
+  })),
 };
 const DEFAULT_CENTER = [74.32, 31.52];
 
 const sourceId = (id) => `data-${id}`;
 const drawIds = (id) => [`fill-${id}`, `outline-${id}`, `line-${id}`, `point-${id}`, `label-${id}`, `raster-${id}`];
 
+function sphericalAreaSquareMeters(points) {
+  const radius = 6371008.8;
+  let area = 0;
+  for (let index = 0; index < points.length; index += 1) {
+    const [longitude1, latitude1] = points[index];
+    const [longitude2, latitude2] = points[(index + 1) % points.length];
+    area += (longitude2 - longitude1) * Math.PI / 180 *
+      (2 + Math.sin(latitude1 * Math.PI / 180) + Math.sin(latitude2 * Math.PI / 180));
+  }
+  return Math.abs(area * radius * radius / 2);
+}
+
+function initialBearingDegrees(start, end) {
+  const [longitude1, latitude1] = start.map(value => value * Math.PI / 180);
+  const [longitude2, latitude2] = end.map(value => value * Math.PI / 180);
+  const deltaLongitude = longitude2 - longitude1;
+  const y = Math.sin(deltaLongitude) * Math.cos(latitude2);
+  const x = Math.cos(latitude1) * Math.sin(latitude2) -
+    Math.sin(latitude1) * Math.cos(latitude2) * Math.cos(deltaLongitude);
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+
 function verificationFilter(item, status) {
   const config = item.land_information || {};
+  const selectedStatuses = Array.isArray(status) ? status : status ? [status] : [];
   const included = config.show_in_administrative_boundary ??
     /district|tehsil|mauza|khasra|possession|awarded|boundary|cadastral/i.test(item.name);
-  const value = status === 'verified'
+  if (selectedStatuses.includes('verified') && selectedStatuses.includes('unverified')) return null;
+  const value = selectedStatuses.includes('verified')
     ? config.verified_value
-    : config.unverified_value;
+    : selectedStatuses.includes('unverified')
+      ? config.unverified_value
+      : undefined;
 
   if (!included || !status || !config.verification_field || value === undefined || value === '') {
     return null;
@@ -41,7 +70,11 @@ function verificationFilter(item, status) {
   ];
 }
 
-function boundaryColor(item) {
+function boundaryColor(item, verificationStatus) {
+  const layerName = `${item.name} ${item.table_name || ''} ${item.land_information?.display_name || ''}`;
+  if (/khasra|kharsa/i.test(layerName) && verificationStatus) {
+    return verificationStatus === 'unverified' ? '#dc2626' : '#16a34a';
+  }
   return item.land_information?.boundary_color ||
     (/district/i.test(item.name)
       ? '#d99000'
@@ -52,7 +85,7 @@ function boundaryColor(item) {
 
 function addLayer(map, item, verificationStatus) {
   const source = sourceId(item.id);
-  const color = boundaryColor(item);
+  const color = boundaryColor(item, verificationStatus);
   const layerOpacity = item.style?.layer_opacity ?? 1;
   const filter = verificationFilter(item, verificationStatus);
   const filterOption = filter ? { filter } : {};
@@ -117,13 +150,49 @@ function addLayer(map, item, verificationStatus) {
         'text-ignore-placement': item.label_allow_overlap ?? false,
       },
       paint: {
-        'text-color': '#182638',
+        'text-color': '#111827',
         'text-halo-color': '#ffffff',
-        'text-halo-width': 1.8,
+        'text-halo-width': 1.35,
       },
       ...filterOption,
     });
   }
+}
+
+function snapToVisiblePolygonVertex(map, event, drawLayerIds) {
+  const polygonLayers = drawLayerIds.filter(id =>
+    map.getLayer(id) && (id.startsWith('fill-') || id.startsWith('outline-'))
+  );
+  if (!polygonLayers.length) return event.lngLat.toArray();
+  const radius = 12;
+  const point = event.point;
+  const features = map.queryRenderedFeatures([
+    [point.x - radius, point.y - radius],
+    [point.x + radius, point.y + radius],
+  ], { layers: polygonLayers });
+  let nearest = event.lngLat.toArray();
+  let nearestDistance = radius * radius;
+  const collect = (coordinates, output) => {
+    if (!Array.isArray(coordinates)) return;
+    if (coordinates.length >= 2 && typeof coordinates[0] === 'number' && typeof coordinates[1] === 'number') {
+      output.push(coordinates);
+      return;
+    }
+    coordinates.forEach(child => collect(child, output));
+  };
+  for (const feature of features) {
+    const vertices = [];
+    collect(feature.geometry?.coordinates, vertices);
+    for (const vertex of vertices) {
+      const screenPoint = map.project(vertex);
+      const distance = (screenPoint.x - point.x) ** 2 + (screenPoint.y - point.y) ** 2;
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearest = vertex;
+      }
+    }
+  }
+  return nearest;
 }
 
 function openFeaturePopup(map, found, layer) {
@@ -161,6 +230,13 @@ export default function MapPanel({
   showStatusBanner = true,
   showLandControls = false,
   verificationStatus = null,
+  measurementTool = null,
+  basemap = 'streets',
+  drawAOIEnabled = false,
+  aoiPoints = [],
+  aoiComplete = false,
+  onAOIPointsChange = () => {},
+  onAOIComplete = () => {},
   onFeatureClick = null,
   featurePopupDismissSignal = 0,
   initialCenter = DEFAULT_CENTER,
@@ -172,7 +248,16 @@ export default function MapPanel({
   const layersRef = useRef(layers);
   const onFeatureClickRef = useRef(onFeatureClick);
   const activePopupRef = useRef(null);
+  const measurementToolRef = useRef(measurementTool);
+  const measurementPointsRef = useRef([]);
+  const drawAOIRef = useRef(drawAOIEnabled);
+  const aoiPointsRef = useRef(aoiPoints);
+  const onAOIPointsChangeRef = useRef(onAOIPointsChange);
+  const onAOICompleteRef = useRef(onAOIComplete);
   const [ready, setReady] = useState(false);
+  const [measurementPoints, setMeasurementPoints] = useState([]);
+  const [measurementDialogOpen, setMeasurementDialogOpen] = useState(false);
+  const [measurementResult, setMeasurementResult] = useState('');
   const [viewportVersion, setViewportVersion] = useState(0);
   const [warnings, setWarnings] = useState([]);
   const [rasterWarnings, setRasterWarnings] = useState([]);
@@ -181,6 +266,11 @@ export default function MapPanel({
   const [retryVersion, setRetryVersion] = useState(0);
   layersRef.current = layers;
   onFeatureClickRef.current = onFeatureClick;
+  measurementToolRef.current = measurementTool;
+  drawAOIRef.current = drawAOIEnabled;
+  aoiPointsRef.current = aoiPoints;
+  onAOIPointsChangeRef.current = onAOIPointsChange;
+  onAOICompleteRef.current = onAOIComplete;
   const visibleLayers = layers.filter(item => item.is_visible);
   const visibleLayerKey = JSON.stringify(visibleLayers.map(item => [
     item.id,
@@ -225,6 +315,28 @@ export default function MapPanel({
       setWarningsDismissed(false);
     });
     map.on('click', (evt) => {
+      if (drawAOIRef.current) {
+        const coordinate = snapToVisiblePolygonVertex(map, evt, drawIdsRef.current);
+        const next = [...aoiPointsRef.current, coordinate];
+        aoiPointsRef.current = next;
+        onAOIPointsChangeRef.current(next);
+        return;
+      }
+      const selectedMeasurementTool = measurementToolRef.current;
+      if (selectedMeasurementTool) {
+        const point = evt.lngLat.toArray();
+        if (selectedMeasurementTool === 'coordinate') {
+          measurementPointsRef.current = [point];
+          setMeasurementPoints([point]);
+          setMeasurementResult(`Latitude: ${point[1].toFixed(6)}°, Longitude: ${point[0].toFixed(6)}°`);
+          return;
+        }
+        const next = [...measurementPointsRef.current, evt.lngLat.toArray()];
+        measurementPointsRef.current = next;
+        setMeasurementPoints(next);
+        setMeasurementResult('');
+        return;
+      }
       const candidates = drawIdsRef.current.filter(id => map.getLayer(id) && !id.startsWith('label-') && !id.startsWith('raster-'));
       if (!candidates.length) return;
       const hits = map.queryRenderedFeatures(evt.point, { layers: candidates });
@@ -241,7 +353,32 @@ export default function MapPanel({
       activePopupRef.current?.remove();
       activePopupRef.current = openFeaturePopup(map, hit, layer);
     });
+    map.on('dblclick', evt => {
+      if (drawAOIRef.current) {
+        evt.preventDefault();
+        const current = aoiPointsRef.current;
+        const coordinate = snapToVisiblePolygonVertex(map, evt, drawIdsRef.current);
+        const next = [...current.slice(0, Math.max(0, current.length - 2)), coordinate];
+        aoiPointsRef.current = next;
+        onAOIPointsChangeRef.current(next);
+        if (next.length >= 3) onAOICompleteRef.current();
+        return;
+      }
+      const selectedMeasurementTool = measurementToolRef.current;
+      if (!['distance', 'area', 'bearing'].includes(selectedMeasurementTool)) return;
+      evt.preventDefault();
+      const current = measurementPointsRef.current;
+      const next = [...current.slice(0, Math.max(0, current.length - 2)), evt.lngLat.toArray()];
+      measurementPointsRef.current = next;
+      setMeasurementPoints(next);
+      const minimumPoints = selectedMeasurementTool === 'area' ? 3 : 2;
+      if (next.length >= minimumPoints) setMeasurementDialogOpen(true);
+    });
     map.on('mousemove', evt => {
+      if (drawAOIRef.current || measurementToolRef.current) {
+        map.getCanvas().style.cursor = 'crosshair';
+        return;
+      }
       const candidateLayers = drawIdsRef.current.filter(id => map.getLayer(id) && !id.startsWith('label-') && !id.startsWith('raster-'));
       const hits = candidateLayers.length ? map.queryRenderedFeatures(evt.point, { layers: candidateLayers }) : [];
       map.getCanvas().style.cursor = hits.length ? 'pointer' : '';
@@ -251,6 +388,156 @@ export default function MapPanel({
       mapRef.current = null;
     };
   }, [showLandControls, initialCenter, initialZoom]);
+
+  useEffect(() => {
+    measurementPointsRef.current = [];
+    setMeasurementPoints([]);
+    setMeasurementResult('');
+    setMeasurementDialogOpen(false);
+  }, [measurementTool]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map) return;
+    const sourceId = 'distance-measurement-source';
+    const features = [];
+    const polygonCoordinates = measurementTool === 'area' && measurementPoints.length >= 3
+      ? [...measurementPoints, measurementPoints[0]]
+      : measurementPoints;
+    if (measurementPoints.length >= 2) {
+      features.push({
+        type: 'Feature',
+        properties: { kind: 'line' },
+        geometry: { type: 'LineString', coordinates: polygonCoordinates },
+      });
+    }
+    if (measurementTool === 'area' && measurementPoints.length >= 3) {
+      features.push({
+        type: 'Feature',
+        properties: { kind: 'polygon' },
+        geometry: { type: 'Polygon', coordinates: [polygonCoordinates] },
+      });
+    }
+    measurementPoints.forEach((coordinates, index) => features.push({
+      type: 'Feature',
+      properties: { kind: 'point', index },
+      geometry: { type: 'Point', coordinates },
+    }));
+    const data = { type: 'FeatureCollection', features };
+    const source = map.getSource(sourceId);
+    if (source) {
+      source.setData(data);
+    } else {
+      map.addSource(sourceId, { type: 'geojson', data });
+      map.addLayer({
+        id: 'distance-measurement-fill',
+        type: 'fill',
+        source: sourceId,
+        filter: ['==', ['get', 'kind'], 'polygon'],
+        paint: { 'fill-color': '#10b981', 'fill-opacity': 0.18 },
+      });
+      map.addLayer({
+        id: 'distance-measurement-line',
+        type: 'line',
+        source: sourceId,
+        filter: ['==', ['get', 'kind'], 'line'],
+        paint: { 'line-color': '#10b981', 'line-width': 3, 'line-dasharray': [2, 1] },
+      });
+      map.addLayer({
+        id: 'distance-measurement-points',
+        type: 'circle',
+        source: sourceId,
+        filter: ['==', ['get', 'kind'], 'point'],
+        paint: {
+          'circle-radius': 5,
+          'circle-color': '#10b981',
+          'circle-stroke-color': '#ffffff',
+          'circle-stroke-width': 2,
+        },
+      });
+    }
+  }, [measurementPoints, measurementTool, ready]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map) return;
+    const sourceId = 'draw-aoi-source';
+    const ring = aoiComplete && aoiPoints.length >= 3 ? [...aoiPoints, aoiPoints[0]] : aoiPoints;
+    const features = [];
+    if (ring.length >= 2) {
+      features.push({
+        type: 'Feature',
+        properties: { kind: 'line' },
+        geometry: { type: 'LineString', coordinates: ring },
+      });
+    }
+    if (aoiComplete && aoiPoints.length >= 3) {
+      features.push({
+        type: 'Feature',
+        properties: { kind: 'polygon' },
+        geometry: { type: 'Polygon', coordinates: [ring] },
+      });
+    }
+    aoiPoints.forEach((coordinates, index) => features.push({
+      type: 'Feature',
+      properties: { kind: 'point', index },
+      geometry: { type: 'Point', coordinates },
+    }));
+    const data = { type: 'FeatureCollection', features };
+    const source = map.getSource(sourceId);
+    if (source) {
+      source.setData(data);
+    } else {
+      map.addSource(sourceId, { type: 'geojson', data });
+      map.addLayer({
+        id: 'draw-aoi-fill', type: 'fill', source: sourceId,
+        filter: ['==', ['get', 'kind'], 'polygon'],
+        paint: { 'fill-color': '#9be37b', 'fill-opacity': 0.2 },
+      });
+      map.addLayer({
+        id: 'draw-aoi-line', type: 'line', source: sourceId,
+        filter: ['==', ['get', 'kind'], 'line'],
+        paint: { 'line-color': '#9be37b', 'line-width': 3 },
+      });
+      map.addLayer({
+        id: 'draw-aoi-vertices', type: 'circle', source: sourceId,
+        filter: ['==', ['get', 'kind'], 'point'],
+        paint: {
+          'circle-radius': 5,
+          'circle-color': '#9be37b',
+          'circle-stroke-color': '#06291f',
+          'circle-stroke-width': 2,
+        },
+      });
+    }
+  }, [aoiComplete, aoiPoints, ready]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map) return;
+    for (const item of BASEMAPS) {
+      const layerId = `basemap-${item.id}`;
+      if (map.getLayer(layerId)) {
+        map.setLayoutProperty(layerId, 'visibility', item.id === basemap ? 'visible' : 'none');
+      }
+    }
+  }, [basemap, ready]);
+
+  useEffect(() => {
+    if (!drawAOIEnabled || aoiPoints.length < 3) return undefined;
+    const finishOnEnter = event => {
+      if (event.key === 'Enter') onAOICompleteRef.current();
+    };
+    window.addEventListener('keydown', finishOnEnter);
+    return () => window.removeEventListener('keydown', finishOnEnter);
+  }, [aoiPoints.length, drawAOIEnabled]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (map?.getCanvas()) {
+      map.getCanvas().style.cursor = measurementTool || drawAOIEnabled ? 'crosshair' : '';
+    }
+  }, [drawAOIEnabled, measurementTool, ready]);
 
   useEffect(() => {
     activePopupRef.current?.remove();
@@ -294,7 +581,7 @@ export default function MapPanel({
         source.setData(item.preview_geojson);
       }
 
-      const color = boundaryColor(item);
+      const color = boundaryColor(item, verificationStatus);
       const layerOpacity = item.style?.layer_opacity ?? 1;
       const ids = drawIds(item.id);
 
@@ -345,7 +632,7 @@ export default function MapPanel({
         map.setLayoutProperty(labelId, 'text-size', item.label_size ?? 12);
       }
     }
-  }, [layers, ready]);
+  }, [layers, ready, verificationStatus]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -458,6 +745,57 @@ export default function MapPanel({
       )}
       {selectedLayer && selectedLayer.show_attributes !== false && (
         <button className="floating-attributes" onClick={onOpenAttributes}>▤ &nbsp; View {selectedLayer.name} attributes</button>
+      )}
+      {measurementTool && !measurementDialogOpen && !measurementResult && (
+        <div className="absolute bottom-4 left-1/2 z-40 -translate-x-1/2 rounded-lg border border-emerald-700 bg-[#062d24]/95 px-3 py-2 text-xs font-medium text-white shadow-lg">
+          {measurementTool === 'coordinate'
+            ? 'Click the map to read coordinates.'
+            : `Click to add ${measurementTool} points. Double-click to finish.`}
+        </div>
+      )}
+      {measurementResult && measurementTool && (
+        <div className="absolute bottom-4 left-1/2 z-40 -translate-x-1/2 rounded-lg border border-emerald-700 bg-[#062d24]/95 px-4 py-2.5 text-sm text-white shadow-lg" role="status">
+          <strong className="mr-2 text-emerald-300">{measurementTool === 'coordinate' ? 'Coordinates:' : `${measurementTool[0].toUpperCase()}${measurementTool.slice(1)}:`}</strong>{measurementResult}
+          <button type="button" className="ml-4 text-emerald-200 underline decoration-emerald-500 underline-offset-2" onClick={() => setMeasurementResult('')}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {measurementDialogOpen && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[3px]">
+          <div className="w-full max-w-[480px] rounded-2xl border border-emerald-800 bg-[#0d1727] p-6 text-slate-100 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="measurement-completed-title">
+            <h2 id="measurement-completed-title" className="text-lg font-bold uppercase tracking-wide text-emerald-400">Measurement completed</h2>
+            <p className="mt-3 text-sm leading-6 text-slate-300">
+              Would you like to calculate the final {measurementTool} or continue editing and add more vertices?
+            </p>
+            <div className="mt-6 flex justify-end gap-3">
+              <button type="button" className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-200 hover:bg-slate-700" onClick={() => setMeasurementDialogOpen(false)}>Continue</button>
+              <button
+                type="button"
+                className="rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500"
+                onClick={() => {
+                  const points = measurementPointsRef.current;
+                  if (measurementTool === 'distance') {
+                    const distance = points.slice(1).reduce((total, point, index) =>
+                      total + maplibregl.LngLat.convert(points[index]).distanceTo(maplibregl.LngLat.convert(point)), 0);
+                    setMeasurementResult(distance >= 1000
+                      ? `${(distance / 1000).toFixed(2)} km`
+                      : `${distance.toFixed(1)} m`);
+                  } else if (measurementTool === 'area') {
+                    const area = sphericalAreaSquareMeters(points);
+                    setMeasurementResult(area >= 1000000
+                      ? `${(area / 1000000).toFixed(3)} km²`
+                      : `${area.toFixed(1)} m² (${(area / 10000).toFixed(2)} ha)`);
+                  } else if (measurementTool === 'bearing') {
+                    const bearing = initialBearingDegrees(points[0], points[points.length - 1]);
+                    setMeasurementResult(`${bearing.toFixed(1)}°`);
+                  }
+                  setMeasurementDialogOpen(false);
+                }}
+              >Calculate</button>
+            </div>
+          </div>
+        </div>
       )}
     </section>
   );

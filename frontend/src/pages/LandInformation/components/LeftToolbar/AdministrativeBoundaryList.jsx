@@ -9,7 +9,7 @@ import {
   administrativeLevel,
   matchesVerificationStatus,
   rudaTableName,
-} from './boundaryStatus';
+} from '../AdministrativeBoundaries/boundaryStatus';
 
 const ADMIN_BOUNDARY_NAME =
   /district|tehsil|mauza|khasra|kharsa|possession|awarded|boundary|cadastral/i;
@@ -27,6 +27,9 @@ function boundaryName(layer) {
 }
 
 function boundaryColor(layer) {
+  if (administrativeLevel(layer) === 'Khasra') {
+    return rudaTableName(layer) ? '#dc2626' : '#16a34a';
+  }
   return layer.land_information?.boundary_color ||
     (/district/i.test(layer.name)
       ? '#d99000'
@@ -39,6 +42,7 @@ function BoundaryGroupRow({
   group,
   onChange,
   onOpenAttributes,
+  verificationStatus,
 }) {
   const [expanded, setExpanded] = useState(false);
   const { layers, level } = group;
@@ -283,11 +287,13 @@ export default function AdministrativeBoundaryList({
               key={option.id}
               type="button"
               className={`flex h-8 items-center justify-center rounded-md border px-2 text-[11px] font-semibold transition ${
-                verificationStatus === option.id
-                  ? 'border-emerald-400 bg-emerald-600 text-white shadow-sm'
+                verificationStatus.includes(option.id)
+                  ? option.id === 'unverified'
+                    ? 'border-red-400 bg-red-600 text-white shadow-sm'
+                    : 'border-emerald-400 bg-emerald-600 text-white shadow-sm'
                   : 'border-[#13593f] bg-[#031a14] text-white/65 hover:bg-[#0a3327] hover:text-white'
               }`}
-              aria-pressed={verificationStatus === option.id}
+              aria-pressed={verificationStatus.includes(option.id)}
               onClick={() => onVerificationStatusChange(option.id)}
             >
               {option.label}
@@ -321,9 +327,10 @@ export default function AdministrativeBoundaryList({
                     group={group}
                     onChange={onLayerChange}
                     onOpenAttributes={onOpenAttributes}
+                    verificationStatus={verificationStatus}
                   />
                 ))}
-                {verificationStatus === 'unverified' && missingRudaTables.length > 0 && (
+                {verificationStatus.includes('unverified') && missingRudaTables.length > 0 && (
                   <p className="px-3 py-3 text-[11px] leading-4 text-amber-100/75" role="status">
                     Not added yet: {missingRudaTables.join(', ')}.
                   </p>
@@ -331,7 +338,7 @@ export default function AdministrativeBoundaryList({
               </>
             ) : (
               <p className="px-3 py-4 text-xs leading-5 text-emerald-100/65">
-                {verificationStatus === 'unverified'
+                {verificationStatus.includes('unverified')
                   ? `Not added yet: ${missingRudaTables.join(', ')}.`
                   : 'No boundary layers are configured. Enable Show in Administrative Boundaries in a layer\'s Land Information settings.'}
               </p>

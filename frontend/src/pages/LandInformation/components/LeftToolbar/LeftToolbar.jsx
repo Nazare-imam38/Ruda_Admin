@@ -1,8 +1,8 @@
 import {
   Image,
   Layers3,
+  Map,
   Pentagon,
-  PlugZap,
   Upload,
   Wrench,
 } from 'lucide-react';
@@ -10,16 +10,16 @@ import {
 const tools = [
   { id: 'layers', label: 'Layer manager', Icon: Layers3 },
   { id: 'tools', label: 'Map tools', Icon: Wrench },
-  { id: 'boundaries', label: 'Administrative boundaries', Icon: Pentagon },
-  { id: 'imagery', label: 'Map imagery', Icon: Image },
-  { id: 'connections', label: 'Map connections', Icon: PlugZap },
-  { id: 'upload', label: 'Upload dataset', Icon: Upload },
+  { id: 'aoi', label: 'Draw AOI', Icon: Pentagon },
+  { id: 'imagery', label: 'Raster Data', Icon: Image },
+  { id: 'basemap', label: 'Basemap', Icon: Map },
+  { id: 'upload', label: 'Import Data', Icon: Upload },
 ];
 
 export default function LeftToolbar({ activeTool, onToolChange }) {
   return (
     <nav
-      className="absolute left-4 top-5 z-20 flex flex-col gap-0.5 rounded-lg bg-[#062d24]/95 p-1 shadow-xl ring-1 ring-white/10 max-sm:left-2 max-sm:top-3"
+      className="absolute left-3 top-5 z-20 flex flex-col gap-0.5 rounded-lg bg-[#062d24]/95 px-0 py-1 shadow-xl ring-1 ring-white/10 max-sm:left-2 max-sm:top-3"
       aria-label="Map tools"
     >
       {tools.map(({ id, label, Icon }) => (
