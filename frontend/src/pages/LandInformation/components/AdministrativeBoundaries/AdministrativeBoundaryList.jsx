@@ -264,11 +264,17 @@ export default function AdministrativeBoundaryList({
   );
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-      <div className="mb-3 rounded-lg border border-emerald-800 bg-[#031f19] p-3">
-        <p className="mb-2 text-[11px] leading-4 text-emerald-50/85">
-          Select the data status to use for cadastral filters and layers in the map.
-        </p>
-        <div className="grid grid-cols-2 gap-2" role="group" aria-label="Data verification status">
+      <div className="mt-3 rounded-md border border-[#13593f] bg-[#031a14] p-3 shadow-md">
+        <div className="mb-2.5">
+          <p className="mt-1 text-[10px] leading-4 text-white/80">
+            * Select the Data Status to use for cadastral filters and layers in the map.
+          </p>
+        </div>
+        <div
+          className="grid grid-cols-2 gap-2 rounded-md bg-[#06291f] p-1.5"
+          role="group"
+          aria-label="Data verification status"
+        >
           {[
             { id: 'verified', label: 'Verified' },
             { id: 'unverified', label: 'Unverified' },
@@ -276,10 +282,10 @@ export default function AdministrativeBoundaryList({
             <button
               key={option.id}
               type="button"
-              className={`rounded-md border px-2 py-2 text-xs font-bold transition ${
+              className={`flex h-8 items-center justify-center rounded-md border px-2 text-[11px] font-semibold transition ${
                 verificationStatus === option.id
-                  ? 'border-emerald-400 bg-emerald-600 text-white'
-                  : 'border-emerald-900 bg-[#062d24] text-emerald-100/70 hover:bg-emerald-900'
+                  ? 'border-emerald-400 bg-emerald-600 text-white shadow-sm'
+                  : 'border-[#13593f] bg-[#031a14] text-white/65 hover:bg-[#0a3327] hover:text-white'
               }`}
               aria-pressed={verificationStatus === option.id}
               onClick={() => onVerificationStatusChange(option.id)}

@@ -113,8 +113,8 @@ function addLayer(map, item, verificationStatus) {
         'text-anchor': item.geometry_type === 'Point' ? 'top' : 'center',
         'text-offset': item.geometry_type === 'Point' ? [0, 0.9] : [0, 0],
         'symbol-placement': item.geometry_type === 'Line' ? 'line' : 'point',
-        'text-allow-overlap': false,
-        'text-ignore-placement': false,
+        'text-allow-overlap': item.label_allow_overlap ?? false,
+        'text-ignore-placement': item.label_allow_overlap ?? false,
       },
       paint: {
         'text-color': '#182638',
@@ -127,7 +127,7 @@ function addLayer(map, item, verificationStatus) {
 }
 
 function openFeaturePopup(map, found, layer) {
-  if (!layer?.show_popup) return;
+  if (!layer?.show_popup) return null;
   const body = document.createElement('div');
   body.className = 'feature-popup';
   const title = document.createElement('h4');
@@ -146,7 +146,7 @@ function openFeaturePopup(map, found, layer) {
     row.append(key, val);
     body.appendChild(row);
   }
-  new maplibregl.Popup({ maxWidth: '310px' })
+  return new maplibregl.Popup({ maxWidth: '310px' })
     .setLngLat(found.geometry?.type === 'Point' ? found.geometry.coordinates : map.__popupLocation)
     .setDOMContent(body)
     .addTo(map);
@@ -161,6 +161,8 @@ export default function MapPanel({
   showStatusBanner = true,
   showLandControls = false,
   verificationStatus = null,
+  onFeatureClick = null,
+  featurePopupDismissSignal = 0,
   initialCenter = DEFAULT_CENTER,
   initialZoom = 10.7,
 }) {
@@ -168,6 +170,8 @@ export default function MapPanel({
   const mapRef = useRef(null);
   const drawIdsRef = useRef([]);
   const layersRef = useRef(layers);
+  const onFeatureClickRef = useRef(onFeatureClick);
+  const activePopupRef = useRef(null);
   const [ready, setReady] = useState(false);
   const [viewportVersion, setViewportVersion] = useState(0);
   const [warnings, setWarnings] = useState([]);
@@ -176,6 +180,7 @@ export default function MapPanel({
   const [warningsDismissed, setWarningsDismissed] = useState(false);
   const [retryVersion, setRetryVersion] = useState(0);
   layersRef.current = layers;
+  onFeatureClickRef.current = onFeatureClick;
   const visibleLayers = layers.filter(item => item.is_visible);
   const visibleLayerKey = JSON.stringify(visibleLayers.map(item => [
     item.id,
@@ -184,6 +189,7 @@ export default function MapPanel({
     item.show_labels,
     item.label_field,
     item.label_min_zoom,
+    item.label_allow_overlap,
     Boolean(item.preview_geojson),
   ]));
   const featureLayerKey = JSON.stringify(visibleLayers
@@ -223,11 +229,17 @@ export default function MapPanel({
       if (!candidates.length) return;
       const hits = map.queryRenderedFeatures(evt.point, { layers: candidates });
       if (hits.length === 0) return;
+      if (onFeatureClickRef.current?.(hits, evt)) {
+        activePopupRef.current?.remove();
+        activePopupRef.current = null;
+        return;
+      }
       const hit = hits[0];
       const layerId = hit.layer.id.split('-').slice(1).join('-');
       const layer = layersRef.current.find(item => item.id === layerId);
       map.__popupLocation = evt.lngLat;
-      openFeaturePopup(map, hit, layer);
+      activePopupRef.current?.remove();
+      activePopupRef.current = openFeaturePopup(map, hit, layer);
     });
     map.on('mousemove', evt => {
       const candidateLayers = drawIdsRef.current.filter(id => map.getLayer(id) && !id.startsWith('label-') && !id.startsWith('raster-'));
@@ -239,6 +251,11 @@ export default function MapPanel({
       mapRef.current = null;
     };
   }, [showLandControls, initialCenter, initialZoom]);
+
+  useEffect(() => {
+    activePopupRef.current?.remove();
+    activePopupRef.current = null;
+  }, [featurePopupDismissSignal]);
 
   useEffect(() => {
     const map = mapRef.current;

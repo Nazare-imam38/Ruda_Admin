@@ -1,7 +1,7 @@
 
 import { useEffect, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
-import Select from 'react-select';
+import Select, { components as selectComponents } from 'react-select';
 import { api } from '../../../api';
 
 const viewOptions = [
@@ -29,28 +29,53 @@ const parcelTypes = {
 const layerDataCache = new Map();
 const FILTER_PAGE_SIZE = 200;
 
+function FilterSelectValueContainer(props) {
+  return (
+    <selectComponents.ValueContainer {...props}>
+      <span className="pointer-events-none absolute left-2 top-1 text-[9px] leading-3 text-slate-500">
+        {props.selectProps.filterLabel}
+      </span>
+      {props.children}
+    </selectComponents.ValueContainer>
+  );
+}
+
 const selectStyles = {
   control: (base, state) => ({
     ...base,
-    minHeight: 30,
-    height: 30,
+    minHeight: 43,
+    height: 43,
+    fontSize: 12,
     borderColor: state.isFocused ? '#059669' : '#cbd5e1',
     borderRadius: 6,
     boxShadow: state.isFocused ? '0 0 0 2px rgb(5 150 105 / 20%)' : 'none',
     '&:hover': { borderColor: '#10b981' },
   }),
-  valueContainer: base => ({ ...base, padding: '0 8px' }),
-  indicatorsContainer: base => ({ ...base, height: 28 }),
+  indicatorSeparator: () => ({ display: 'none' }),
+  valueContainer: base => ({
+    ...base,
+    position: 'relative',
+    height: 41,
+    padding: '11px 8px 0',
+  }),
+  indicatorsContainer: base => ({ ...base, height: 41 }),
   dropdownIndicator: base => ({ ...base, padding: 5 }),
   clearIndicator: base => ({ ...base, padding: 4 }),
   singleValue: base => ({
     ...base,
     margin: 0,
+    fontSize: 12,
+    top: 'calc(50% + 5px)',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   }),
-  input: base => ({ ...base, margin: 0, padding: 0 }),
+  input: base => ({ ...base, margin: 0, padding: 0, fontSize: 12 }),
+  placeholder: base => ({
+    ...base,
+    top: 'calc(50% + 5px)',
+    fontSize: 12,
+  }),
   menu: base => ({ ...base, zIndex: 60, marginTop: 4 }),
   menuPortal: base => ({ ...base, zIndex: 60 }),
   menuList: base => ({ ...base, maxHeight: 200 }),
@@ -169,7 +194,7 @@ function FilterDropdown({
       : `${selected.length} selected`;
 
   return (
-    <div className="relative w-[124px] shrink-0">
+    <div className="relative w-[150px] shrink-0">
       <button
         type="button"
         className="flex h-[43px] w-full items-center justify-between rounded-lg border border-slate-300 bg-white px-2.5 text-left text-slate-700 shadow-sm outline-none transition hover:border-emerald-500 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 disabled:cursor-not-allowed disabled:opacity-70"
@@ -248,6 +273,7 @@ export default function LandFilters({
   onTehsilSelectionChange,
   onMauzaSelectionChange,
   onParcelSelectionChange,
+  onMauzaParcelSourcesChange,
 }) {
   const [districts, setDistricts] = useState([]);
   const [tehsils, setTehsils] = useState([]);
@@ -537,6 +563,7 @@ export default function LandFilters({
       setParcelOptions([]);
       setSelectedParcel(null);
       onParcelSelectionChange?.(null);
+      onMauzaParcelSourcesChange?.([]);
 
       if (!viewBy || !selectedMauzas.length) {
         setParcelLoading(false);
@@ -613,12 +640,20 @@ export default function LandFilters({
             .filter(value => value != null && String(value).trim())
             .map(value => String(value).trim());
           return {
-            source: { layerId: layer.id, field: parcelNumber },
+            source: {
+              layerId: layer.id,
+              field: parcelNumber,
+              relatedField: childField,
+              relatedValues: [...selectedMauzaIds],
+            },
             values,
           };
         }));
 
         if (!active) return;
+        onMauzaParcelSourcesChange?.(valuesByLayer
+          .map(({ source }) => source)
+          .filter(source => source.relatedValues.length > 0));
         const optionsByValue = new Map();
         valuesByLayer.forEach(({ source, values }) => {
           values.forEach(value => {
@@ -654,6 +689,7 @@ export default function LandFilters({
     parcelLayerKey,
     mauzaLayerKey,
     onParcelSelectionChange,
+    onMauzaParcelSourcesChange,
   ]);
 
   function toggleOption(option, multiple, selected, setSelected) {
@@ -787,16 +823,11 @@ export default function LandFilters({
 
       {selectedMauzas.length > 0 && (
         <>
-          <div className="w-[124px] shrink-0">
-            <label
-              className="mb-0.5 block truncate text-[9px] leading-3 text-slate-500"
-              htmlFor="land-view-by"
-            >
-              View By — انتخاب کریں
-            </label>
+          <div className="w-[150px] shrink-0">
             <Select
               inputId="land-view-by"
               aria-label="View By"
+              filterLabel="View By — انتخاب کریں"
               options={viewOptions}
               value={viewOptions.find(option => option.value === viewBy) || null}
               onMenuOpen={() => setOpenDropdown('')}
@@ -807,21 +838,17 @@ export default function LandFilters({
               }}
               placeholder="Select"
               styles={selectStyles}
+              components={{ ValueContainer: FilterSelectValueContainer }}
               menuPortalTarget={typeof document === 'undefined' ? null : document.body}
               menuPosition="fixed"
             />
           </div>
           {viewBy && (
             <div className="w-[150px] shrink-0">
-              <label
-                className="mb-0.5 block truncate text-[9px] leading-3 text-slate-500"
-                htmlFor="land-parcel-number"
-              >
-                {parcelTypes[viewBy].label}
-              </label>
               <Select
                 inputId="land-parcel-number"
                 aria-label={parcelTypes[viewBy].label}
+                filterLabel={parcelTypes[viewBy].label}
                 options={parcelOptions}
                 value={selectedParcel}
                 onChange={option => {
@@ -836,6 +863,7 @@ export default function LandFilters({
                 isLoading={parcelLoading}
                 noOptionsMessage={() => error || 'No matching numbers available.'}
                 styles={selectStyles}
+                components={{ ValueContainer: FilterSelectValueContainer }}
                 menuPortalTarget={typeof document === 'undefined' ? null : document.body}
                 menuPosition="fixed"
               />

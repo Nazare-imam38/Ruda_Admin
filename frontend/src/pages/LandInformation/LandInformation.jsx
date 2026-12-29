@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
 } from 'lucide-react';
 import { api } from '../../api';
 import MapPanel from '../../components/MapPanel';
+import ParcelPanel from '../../src/pages/Mapview/ParcelPanel.jsx';
 import LandFilters from './components/LandFilters';
 import LandSubHeader from './components/LandSubHeader';
 import LayerManager from './components/LayerManager';
@@ -30,11 +31,25 @@ function findNamedFeatures(geojson, name, kind) {
   });
 }
 
-function findParcelFeatures(geojson, field, value) {
-  const expectedValue = String(value ?? '').trim().toLowerCase();
-  return (geojson?.features || []).filter(feature =>
-    String(feature.properties?.[field] ?? '').trim().toLowerCase() === expectedValue
-  );
+function findParcelFeatures(geojson, field, value, relatedField, relatedValues = []) {
+  const expectedValue = value == null
+    ? null
+    : String(value).trim().toLowerCase();
+  const expectedRelatedValues = new Set(relatedValues.map(item =>
+    String(item ?? '').trim().toLowerCase()
+  ));
+  return (geojson?.features || []).filter(feature => {
+    const featureValue = String(feature.properties?.[field] ?? '')
+      .trim()
+      .toLowerCase();
+    const relatedValue = String(feature.properties?.[relatedField] ?? '')
+      .trim()
+      .toLowerCase();
+    return (
+      (expectedValue === null || featureValue === expectedValue) &&
+      (!relatedField || !expectedRelatedValues.size || expectedRelatedValues.has(relatedValue))
+    );
+  });
 }
 
 function calculateBounds(feature) {
@@ -67,6 +82,84 @@ function calculateBounds(feature) {
     Math.max(...longitudes),
     Math.max(...latitudes),
   ];
+}
+
+function calculateArea(feature) {
+  const rings = [];
+
+  function collectRings(geometry) {
+    if (geometry?.type === 'Polygon') {
+      rings.push(...geometry.coordinates);
+    } else if (geometry?.type === 'MultiPolygon') {
+      geometry.coordinates.forEach(polygon => rings.push(...polygon));
+    }
+  }
+
+  function ringArea(ring) {
+    let area = 0;
+    for (let index = 0; index < ring.length; index += 1) {
+      const current = ring[index];
+      const next = ring[(index + 1) % ring.length];
+      const longitude = current[0] * Math.PI / 180;
+      const latitude = current[1] * Math.PI / 180;
+      const nextLongitude = next[0] * Math.PI / 180;
+      const nextLatitude = next[1] * Math.PI / 180;
+      area += (nextLongitude - longitude) *
+        (2 + Math.sin(latitude) + Math.sin(nextLatitude));
+    }
+    return area;
+  }
+
+  collectRings(feature?.geometry);
+  const area = rings.reduce((total, ring) => total + ringArea(ring), 0);
+  return Math.abs(area * 6378137 * 6378137 / 2);
+}
+
+function createParcelPanelFeature(feature, {
+  value,
+  source,
+  selectedMauzas,
+  verificationStatus,
+  viewBy,
+}) {
+  const properties = feature.properties || {};
+  const khasraNo = [
+    value,
+    source?.field ? properties[source.field] : null,
+    properties.kh,
+    properties.KH,
+    properties.k,
+    properties.K,
+    properties.khasra,
+    properties.khasra_no,
+    properties.khasra_id,
+    properties.join_shp,
+  ].find(item =>
+    item !== undefined &&
+    item !== null &&
+    String(item).trim() !== '' &&
+    String(item).trim() !== '0'
+  );
+  const areaSquareMetres = calculateArea(feature);
+
+  return {
+    ...feature,
+    id: properties.gid ?? feature.id,
+    properties: {
+      ...properties,
+      ...(khasraNo === undefined ? {} : { kh: khasraNo }),
+      _area_m2: areaSquareMetres,
+      _area_acres: areaSquareMetres / 4046.8564224,
+      mauza_name: selectedMauzas.length === 1
+        ? selectedMauzas[0]
+        : properties.mauza_name ?? properties.mauza,
+      ...(properties.mauza_id == null && source?.relatedField
+        ? { mauza_id: properties[source.relatedField] }
+        : {}),
+      _layerType: viewBy,
+      _verification_status: verificationStatus,
+    },
+  };
 }
 
 function parseLayerBounds(bbox) {
@@ -104,6 +197,11 @@ export default function LandInformation() {
   const [selectedMauzas, setSelectedMauzas] = useState([]);
   const [selectedParcel, setSelectedParcel] = useState(null);
   const [parcelOverlay, setParcelOverlay] = useState(null);
+  const [mapSelectedParcelFeature, setMapSelectedParcelFeature] = useState(null);
+  const [parcelPanelOpen, setParcelPanelOpen] = useState(false);
+  const [featurePopupDismissSignal, setFeaturePopupDismissSignal] = useState(0);
+  const [mauzaParcelSources, setMauzaParcelSources] = useState([]);
+  const [mauzaParcelOverlay, setMauzaParcelOverlay] = useState(null);
   const [boundaryReady, setBoundaryReady] = useState({
     district: false,
     tehsil: false,
@@ -111,12 +209,67 @@ export default function LandInformation() {
   const [zoomTarget, setZoomTarget] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [activeTool, setActiveTool] = useState('layers');
-  const [layerManagerOpen, setLayerManagerOpen] = useState(true);
+  const [activeTool, setActiveTool] = useState(null);
+  const [layerManagerOpen, setLayerManagerOpen] = useState(false);
   const [verificationStatus, setVerificationStatus] = useState('verified');
   const [attributeLayerId, setAttributeLayerId] = useState(null);
   const originalBoundaryLayers = useRef(new Map());
   const districtZoomTarget = useRef(null);
+  const updateParcelSelection = useCallback(parcel => {
+    setSelectedParcel(parcel);
+    setMapSelectedParcelFeature(null);
+    setParcelPanelOpen(Boolean(parcel?.viewBy === 'khasra'));
+    setFeaturePopupDismissSignal(signal => signal + 1);
+  }, []);
+  const handleMapFeatureClick = useCallback(hits => {
+    const hit = hits.find(feature => {
+      const layerId = feature.layer.id.split('-').slice(1).join('-');
+      const layer = layers.find(item => String(item.id) === layerId);
+      return /khasra/i.test(layer?.name || '');
+    });
+    if (!hit) return false;
+
+    const layerId = hit.layer.id.split('-').slice(1).join('-');
+    const source = mauzaParcelSources.find(item =>
+      String(item.layerId) === layerId
+    );
+    const hitProperties = hit.properties || {};
+    const parcelValue = source?.field
+      ? hitProperties[source.field]
+      : undefined;
+    const fullFeature = (mauzaParcelOverlay?.get(layerId) || []).find(feature => {
+      const properties = feature.properties || {};
+      if (
+        hit.id != null &&
+        feature.id != null &&
+        String(hit.id) === String(feature.id)
+      ) {
+        return true;
+      }
+      return source?.field &&
+        parcelValue != null &&
+        String(properties[source.field]) === String(parcelValue) &&
+        (!source.relatedField ||
+          String(properties[source.relatedField]) ===
+            String(hitProperties[source.relatedField]));
+    });
+    setMapSelectedParcelFeature(createParcelPanelFeature(fullFeature || hit, {
+      value: parcelValue,
+      source,
+      selectedMauzas,
+      verificationStatus,
+      viewBy: 'khasra',
+    }));
+    setParcelPanelOpen(true);
+    setFeaturePopupDismissSignal(signal => signal + 1);
+    return true;
+  }, [
+    layers,
+    mauzaParcelOverlay,
+    mauzaParcelSources,
+    selectedMauzas,
+    verificationStatus,
+  ]);
 
   useEffect(() => {
     let active = true;
@@ -501,6 +654,94 @@ export default function LandInformation() {
   }, [selectedMauzas, selectedTehsils.length, layers.length]);
 
   useEffect(() => {
+    let active = true;
+    setMauzaParcelOverlay(null);
+
+    if (!selectedMauzas.length || !mauzaParcelSources.length) {
+      return undefined;
+    }
+
+    async function showMauzaParcels() {
+      try {
+        const mauzaLayers = layers.filter(layer => /mauza/i.test(layer.name));
+        if (!mauzaLayers.length) {
+          throw new Error('Mauza GIS layer was not found.');
+        }
+
+        const parcelLayers = mauzaParcelSources.map(source => {
+          const layer = layers.find(item =>
+            String(item.id) === String(source.layerId)
+          );
+          if (!layer) {
+            throw new Error('The selected parcel boundary layer is no longer available.');
+          }
+          return { layer, source };
+        }).filter(({ layer }) => matchesVerificationStatus(layer, verificationStatus));
+        if (!parcelLayers.length) return;
+
+        const mauzaData = await Promise.all(mauzaLayers.map(loadBoundaryData));
+        if (!active) return;
+
+        const mauzaFeatures = mauzaData.flatMap(geojson =>
+          selectedMauzas.flatMap(name =>
+            findNamedFeatures(geojson, name, 'mauza')
+          )
+        );
+        const mauzaBounds = mauzaFeatures.map(calculateBounds).filter(Boolean);
+        if (!mauzaBounds.length) {
+          throw new Error('Could not locate the selected Mauza boundary.');
+        }
+
+        const bbox = [
+          Math.min(...mauzaBounds.map(bound => bound[0])),
+          Math.min(...mauzaBounds.map(bound => bound[1])),
+          Math.max(...mauzaBounds.map(bound => bound[2])),
+          Math.max(...mauzaBounds.map(bound => bound[3])),
+        ];
+        const layerFeatures = await Promise.all(parcelLayers.map(async ({ layer, source }) => {
+          const geojson = await api.geojson(layer.id, bbox.join(','));
+          if (geojson.meta?.truncated) {
+            throw new Error(
+              `The ${layer.name} query exceeded the map feature limit. Narrow the Mauza selection.`
+            );
+          }
+          return [
+            layer.id,
+            findParcelFeatures(
+              geojson,
+              source.field,
+              null,
+              source.relatedField,
+              source.relatedValues
+            ),
+          ];
+        }));
+        if (!active) return;
+
+        const featuresByLayer = new Map(
+          layerFeatures.filter(([, features]) => features.length)
+        );
+        if (!featuresByLayer.size) {
+          throw new Error('No parcel boundaries were found in the selected Mauza.');
+        }
+        setMauzaParcelOverlay(featuresByLayer);
+      } catch (err) {
+        if (active) setError(err.message);
+      }
+    }
+
+    showMauzaParcels();
+    return () => {
+      active = false;
+    };
+  }, [
+    selectedMauzas,
+    mauzaParcelSources,
+    verificationStatus,
+    layers.length,
+  ]);
+
+  useEffect(() => {
     if (!selectedParcel) {
       setParcelOverlay(null);
       return undefined;
@@ -546,7 +787,12 @@ export default function LandInformation() {
           if (!layer) {
             throw new Error('The selected parcel boundary layer is no longer available.');
           }
-          return { layer, field: source.field };
+          return {
+            layer,
+            field: source.field,
+            relatedField: source.relatedField,
+            relatedValues: source.relatedValues,
+          };
         });
         const parcelData = await Promise.all(sourceLayers.map(async source => ({
           ...source,
@@ -555,8 +801,14 @@ export default function LandInformation() {
         if (!active) return;
 
         const featuresByLayer = new Map();
-        parcelData.forEach(({ layer, field, geojson }) => {
-          const features = findParcelFeatures(geojson, field, selectedParcel.value);
+        parcelData.forEach(({ layer, field, relatedField, relatedValues, geojson }) => {
+          const features = findParcelFeatures(
+            geojson,
+            field,
+            selectedParcel.value,
+            relatedField,
+            relatedValues
+          );
           if (features.length) featuresByLayer.set(layer.id, features);
         });
         const matchedFeatures = [...featuresByLayer.values()].flat();
@@ -570,7 +822,21 @@ export default function LandInformation() {
         if (!parcelBounds.length) {
           throw new Error('Could not calculate the selected parcel boundary.');
         }
-        setParcelOverlay({ featuresByLayer });
+        const [featureLayerId, [feature]] = [...featuresByLayer.entries()]
+          .find(([, features]) => features.length);
+        const source = selectedParcel.sources.find(item =>
+          String(item.layerId) === String(featureLayerId)
+        );
+        setParcelOverlay({
+          featuresByLayer,
+          feature: createParcelPanelFeature(feature, {
+            value: selectedParcel.value,
+            source,
+            selectedMauzas,
+            verificationStatus,
+            viewBy: selectedParcel.viewBy,
+          }),
+        });
         setZoomTarget({
           bbox: [
             Math.min(...parcelBounds.map(bound => bound[0])),
@@ -642,6 +908,11 @@ export default function LandInformation() {
     ...Object.fromEntries(mauzaLayers.map(layer => [layer.id, selectedMauzas])),
   };
   const attributeLayer = layers.find(layer => layer.id === attributeLayerId);
+  const selectedParcelFeature = mapSelectedParcelFeature ||
+    (selectedParcel?.viewBy === 'khasra' &&
+      parcelOverlay?.feature?.properties?.kh === selectedParcel.value
+      ? parcelOverlay.feature
+      : null);
   const selectedBoundaryLayerIds = new Set([
     ...(selectedDistricts.length ? districtLayers.map(layer => layer.id) : []),
     ...(selectedTehsils.length ? tehsilLayers.map(layer => layer.id) : []),
@@ -650,15 +921,31 @@ export default function LandInformation() {
   const mapLayers = layers
     .filter(layer => matchesVerificationStatus(layer, verificationStatus))
     .map(layer => {
-      const parcelFeatures = parcelOverlay?.featuresByLayer.get(layer.id);
+      const parcelFeatures = selectedParcel
+        ? parcelOverlay?.featuresByLayer.get(layer.id)
+        : mauzaParcelOverlay?.get(layer.id);
       if (parcelFeatures) {
+        const parcelSource = (selectedParcel?.sources || mauzaParcelSources)
+          .find(source => String(source.layerId) === String(layer.id));
         return {
           ...layer,
           is_visible: true,
+          show_labels: Boolean(parcelSource?.field),
+          label_field: parcelSource?.field || layer.label_field,
+          label_min_zoom: 14,
+          label_size: 12,
+          label_allow_overlap: true,
+          land_information: {
+            ...layer.land_information,
+            boundary_color: selectedParcel
+              ? layer.land_information?.boundary_color || layer.style?.color || '#15803d'
+              : '#16a34a',
+          },
           style: {
             ...layer.style,
-            fill_opacity: 0.04,
-            line_width: 3,
+            color: selectedParcel ? layer.style?.color || '#15803d' : '#16a34a',
+            fill_opacity: selectedParcel ? 0.04 : 0.01,
+            line_width: selectedParcel ? 3 : 1,
             layer_opacity: 1,
           },
           preview_geojson: {
@@ -673,7 +960,7 @@ export default function LandInformation() {
     });
 
   return (
-    <div className="flex h-dvh min-h-0 w-full flex-col overflow-hidden bg-[#e6ece7] text-slate-100">
+    <div className="land-information-page flex h-dvh min-h-0 w-full flex-col overflow-hidden bg-[#e6ece7] text-slate-100">
       <LandSubHeader />
 
       <div className="relative min-h-0 flex-1">
@@ -687,6 +974,8 @@ export default function LandInformation() {
             showStatusBanner={false}
             showLandControls
             verificationStatus={verificationStatus}
+            onFeatureClick={handleMapFeatureClick}
+            featurePopupDismissSignal={featurePopupDismissSignal}
             initialCenter={LAND_MAP_CENTER}
             initialZoom={5.5}
           />
@@ -700,7 +989,8 @@ export default function LandInformation() {
               onSelectionChange={updateDistrictSelection}
               onTehsilSelectionChange={setSelectedTehsils}
               onMauzaSelectionChange={setSelectedMauzas}
-              onParcelSelectionChange={setSelectedParcel}
+              onParcelSelectionChange={updateParcelSelection}
+              onMauzaParcelSourcesChange={setMauzaParcelSources}
             />
           </div>
 
@@ -794,6 +1084,13 @@ export default function LandInformation() {
           )}
 
         </main>
+        <ParcelPanel
+          parcel={selectedParcelFeature}
+          isOpen={parcelPanelOpen && Boolean(selectedParcelFeature)}
+          onClose={() => setParcelPanelOpen(false)}
+          boundaryStatus={verificationStatus}
+          selectedMauzas={selectedMauzas}
+        />
       </div>
     </div>
   );
