@@ -26,8 +26,6 @@ const parcelTypes = {
     fields: ['acre', 'acre_no', 'ac', 'name', 'gid'],
   },
 };
-const layerDataCache = new Map();
-const FILTER_PAGE_SIZE = 200;
 
 function FilterSelectValueContainer(props) {
   return (
@@ -120,57 +118,6 @@ function layerDescription(layer) {
 
 function normalize(value) {
   return String(value ?? '').trim().toLowerCase();
-}
-
-function loadLayerData(layer) {
-  const cacheKey = `${layer.id}:${layer.version ?? ''}:${layer.updated_at ?? ''}`;
-  const cached = layerDataCache.get(cacheKey);
-  if (cached) return cached;
-
-  const request = (async () => {
-    const firstPage = await api.attributes(layer.id, 1, FILTER_PAGE_SIZE);
-    const rows = [...(firstPage.rows || [])];
-
-    for (let startPage = 2; startPage <= (firstPage.total_pages || 1); startPage += 4) {
-      const pageNumbers = Array.from(
-        { length: Math.min(4, firstPage.total_pages - startPage + 1) },
-        (_, index) => startPage + index
-      );
-      const pages = await Promise.all(
-        pageNumbers.map(page =>
-          api.attributes(layer.id, page, FILTER_PAGE_SIZE)
-        )
-      );
-      pages.forEach(page => rows.push(...(page.rows || [])));
-    }
-
-    return {
-      fields: firstPage.fields || [],
-      rows,
-    };
-  })();
-
-  layerDataCache.set(cacheKey, request);
-  request.catch(() => {
-    if (layerDataCache.get(cacheKey) === request) {
-      layerDataCache.delete(cacheKey);
-    }
-  });
-  return request;
-}
-
-async function loadLayerNames(layer, kind) {
-  const data = await loadLayerData(layer);
-  const field = nameField(data.fields, kind);
-
-  if (!field) throw new Error(`${kind} name field was not found.`);
-
-  return [...new Set(
-    data.rows
-      .map(row => row[field])
-      .filter(value => value != null && String(value).trim())
-      .map(value => String(value).trim())
-  )].sort((a, b) => a.localeCompare(b));
 }
 
 function FilterDropdown({
@@ -328,7 +275,7 @@ export default function LandFilters({
   ]));
   const selectedMauzasKey = JSON.stringify(selectedMauzas);
 
-  // Load District names from the District attribute table.
+  // Load only distinct names for dropdowns; attribute pages can be very large.
   useEffect(() => {
     if (!districtLayers.length) {
       setDistricts([]);
@@ -342,9 +289,12 @@ export default function LandFilters({
         setLoadingKey('district');
         setError('');
 
-        const namesByLayer = await Promise.all(
-          districtLayers.map(layer => loadLayerNames(layer, 'district'))
-        );
+        const namesByLayer = await Promise.all(districtLayers.map(async layer => {
+          const field = nameField(layer.field_names, 'district');
+          if (!field) throw new Error('district name field was not found.');
+          const response = await api.distinctLayerValues(layer.id, field);
+          return response.values || [];
+        }));
         const names = [...new Set(namesByLayer.flat())]
           .sort((a, b) => a.localeCompare(b));
 
@@ -398,40 +348,30 @@ export default function LandFilters({
             );
           }
 
-          const [districtData, tehsilData] = await Promise.all([
-            loadLayerData(parentLayer),
-            loadLayerData(layer),
-          ]);
-          const districtNameField = nameField(districtData.fields, 'district');
-          const tehsilNameField = nameField(tehsilData.fields, 'tehsil');
+          const districtNameField = nameField(parentLayer.field_names, 'district');
+          const tehsilNameField = nameField(layer.field_names, 'tehsil');
 
           if (
             !districtNameField ||
             !tehsilNameField ||
-            !districtData.fields.includes(parentField) ||
-            !tehsilData.fields.includes(childField)
+            !parentLayer.field_names.includes(parentField) ||
+            !layer.field_names.includes(childField)
           ) {
             throw new Error(
               'A required relationship or name field was not found in the attribute tables.'
             );
           }
 
-          const selectedDistrictIds = new Set(
-            districtData.rows
-              .filter(row =>
-                selectedDistricts.some(
-                  name => normalize(name) === normalize(row[districtNameField])
-                )
-              )
-              .map(row => normalize(row[parentField]))
-              .filter(Boolean)
+          const districtIds = await api.distinctLayerValues(
+            parentLayer.id, parentField,
+            { field: districtNameField, values: selectedDistricts },
           );
-
-          return tehsilData.rows
-            .filter(row => selectedDistrictIds.has(normalize(row[childField])))
-            .map(row => row[tehsilNameField])
-            .filter(value => value != null && String(value).trim())
-            .map(value => String(value).trim());
+          if (!(districtIds.values || []).length) return [];
+          const tehsilNames = await api.distinctLayerValues(
+            layer.id, tehsilNameField,
+            { field: childField, values: districtIds.values },
+          );
+          return tehsilNames.values || [];
         }));
 
         if (!active) return;
@@ -495,40 +435,31 @@ export default function LandFilters({
             );
           }
 
-          const [tehsilData, mauzaData] = await Promise.all([
-            loadLayerData(parentLayer),
-            loadLayerData(layer),
-          ]);
-          const tehsilNameField = nameField(tehsilData.fields, 'tehsil');
-          const mauzaNameField = nameField(mauzaData.fields, 'mauza');
+          const tehsilNameField = nameField(parentLayer.field_names, 'tehsil');
+          const mauzaNameField = nameField(layer.field_names, 'mauza');
 
           if (
             !tehsilNameField ||
             !mauzaNameField ||
-            !tehsilData.fields.includes(parentField) ||
-            !mauzaData.fields.includes(childField)
+            !parentLayer.field_names.includes(parentField) ||
+            !layer.field_names.includes(childField)
           ) {
             throw new Error(
               'A required Tehsil name or Mauza relationship field was not found in the attribute tables.'
             );
           }
 
-          const selectedTehsilIds = new Set(
-            tehsilData.rows
-              .filter(row =>
-                selectedTehsils.some(
-                  name => normalize(name) === normalize(row[tehsilNameField])
-                )
-              )
-              .map(row => normalize(row[parentField]))
-              .filter(Boolean)
+          const selectedTehsilIds = await api.distinctLayerValues(
+            parentLayer.id, parentField,
+            { field: tehsilNameField, values: selectedTehsils },
           );
-
-          return mauzaData.rows
-            .filter(row => selectedTehsilIds.has(normalize(row[childField])))
-            .map(row => row[mauzaNameField])
-            .filter(value => value != null && String(value).trim())
-            .map(value => String(value).trim());
+          if (!(selectedTehsilIds.values || []).length) return [];
+          const response = await api.distinctLayerValues(
+            layer.id,
+            mauzaNameField,
+            { field: childField, values: selectedTehsilIds.values },
+          );
+          return response.values || [];
         }));
 
         if (!active) return;
@@ -608,37 +539,39 @@ export default function LandFilters({
             );
           }
 
-          const [mauzaData, parcelData] = await Promise.all([
-            loadLayerData(parentLayer),
-            loadLayerData(layer),
-          ]);
-          const mauzaName = nameField(mauzaData.fields, 'mauza');
-          const parcelNumber = parcelNumberField(parcelData.fields, viewBy);
+          const mauzaName = nameField(parentLayer.field_names, 'mauza');
           if (
             !mauzaName ||
-            !mauzaData.fields.includes(parentField) ||
-            !parcelData.fields.includes(childField) ||
-            !parcelNumber
+            !parentLayer.field_names.includes(parentField)
           ) {
+            throw new Error(
+              `A Mauza relationship was not found for ${layer.name}.`
+            );
+          }
+
+          const parentIdsResponse = await api.distinctLayerValues(
+            parentLayer.id,
+            parentField,
+            { field: mauzaName, values: selectedMauzas },
+          );
+          const selectedMauzaIds = new Set(
+            (parentIdsResponse.values || []).map(normalize).filter(Boolean)
+          );
+
+          const parcelNumber = parcelNumberField(layer.field_names, viewBy);
+          if (!layer.field_names.includes(childField) || !parcelNumber) {
             throw new Error(
               `A Mauza relationship or ${config.label} field was not found for ${layer.name}.`
             );
           }
 
-          const selectedMauzaIds = new Set(
-            mauzaData.rows
-              .filter(row => selectedMauzas.some(
-                name => normalize(name) === normalize(row[mauzaName])
-              ))
-              .map(row => normalize(row[parentField]))
-              .filter(Boolean)
-          );
-
-          const values = parcelData.rows
-            .filter(row => selectedMauzaIds.has(normalize(row[childField])))
-            .map(row => row[parcelNumber])
-            .filter(value => value != null && String(value).trim())
-            .map(value => String(value).trim());
+          const parcelValues = selectedMauzaIds.size
+            ? await api.distinctLayerValues(
+                layer.id,
+                parcelNumber,
+                { field: childField, values: [...selectedMauzaIds] },
+              )
+            : { values: [] };
           return {
             source: {
               layerId: layer.id,
@@ -646,7 +579,7 @@ export default function LandFilters({
               relatedField: childField,
               relatedValues: [...selectedMauzaIds],
             },
-            values,
+            values: parcelValues.values || [],
           };
         }));
 

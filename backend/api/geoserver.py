@@ -5,6 +5,7 @@ import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import zipfile
+import xml.etree.ElementTree as ET
 from uuid import uuid4
 from urllib.parse import quote
 import requests
@@ -319,10 +320,14 @@ class GeoServer:
     def qualified(publication):
         return publication['workspace'] + ':' + publication['name']
 
-    def features(self, publication, bbox=None, count=100, start=0):
+    def features(self, publication, bbox=None, count=100, start=0, cql_filter=None, property_name=None):
         params = {'service': 'WFS', 'version': '2.0.0', 'request': 'GetFeature',
                   'typeNames': self.qualified(publication), 'outputFormat': 'application/json',
                   'srsName': 'EPSG:4326', 'count': count, 'startIndex': start}
+        if cql_filter:
+            params['CQL_FILTER'] = cql_filter
+        if property_name:
+            params['propertyName'] = property_name
         # Force longitude-first OGC CRS84 in BBOX (WFS 2 axis order differs for EPSG URNs).
         if bbox is not None:
             params['bbox'] = ','.join(map(str, bbox)) + ',urn:ogc:def:crs:OGC:1.3:CRS84'
@@ -330,6 +335,49 @@ class GeoServer:
         if data.get('type') != 'FeatureCollection' or not isinstance(data.get('features'), list):
             raise PublishError('GeoServer did not return a WFS GeoJSON FeatureCollection.')
         return data
+
+    def update_features(self, publication, match_field, match_value, update_field, update_value):
+        namespaces = self.json(self.request(
+            'GET', f'/rest/namespaces/{quote(publication["workspace"], safe="")}.json'
+        ))
+        namespace_uri = (namespaces.get('namespace') or {}).get('uri')
+        if not namespace_uri:
+            raise PublishError('GeoServer workspace namespace could not be resolved.')
+
+        wfs_ns = 'http://www.opengis.net/wfs'
+        ogc_ns = 'http://www.opengis.net/ogc'
+        ET.register_namespace('wfs', wfs_ns)
+        ET.register_namespace('ogc', ogc_ns)
+        root = ET.Element(f'{{{wfs_ns}}}Transaction', {
+            'service': 'WFS',
+            'version': '1.1.0',
+            f'xmlns:{publication["workspace"]}': namespace_uri,
+        })
+        update = ET.SubElement(root, f'{{{wfs_ns}}}Update', {
+            'typeName': f'{publication["workspace"]}:{publication["name"]}',
+        })
+        prop = ET.SubElement(update, f'{{{wfs_ns}}}Property')
+        ET.SubElement(prop, f'{{{wfs_ns}}}Name').text = update_field
+        ET.SubElement(prop, f'{{{wfs_ns}}}Value').text = str(update_value)
+        filter_node = ET.SubElement(update, f'{{{ogc_ns}}}Filter')
+        predicate = ET.SubElement(filter_node, f'{{{ogc_ns}}}PropertyIsEqualTo', {'matchCase': 'true'})
+        ET.SubElement(predicate, f'{{{ogc_ns}}}PropertyName').text = match_field
+        ET.SubElement(predicate, f'{{{ogc_ns}}}Literal').text = str(match_value)
+
+        response = self.request(
+            'POST',
+            '/' + quote(publication['workspace'], safe='') + '/wfs',
+            params={'service': 'WFS', 'version': '1.1.0', 'request': 'Transaction'},
+            data=ET.tostring(root, encoding='utf-8', xml_declaration=True),
+            headers={'Content-Type': 'text/xml'},
+        )
+        try:
+            result = ET.fromstring(response.content)
+            summary = result.find(f'.//{{{wfs_ns}}}TransactionSummary')
+            updated = summary.findtext(f'{{{wfs_ns}}}totalUpdated') if summary is not None else None
+            return int(updated)
+        except (ET.ParseError, TypeError, ValueError) as exc:
+            raise PublishError('GeoServer returned an invalid WFS transaction response.') from exc
 
     def image(self, publication, bbox, crs='EPSG:3857', size=256, image_format='image/png'):
         response = self.request('GET', '/' + quote(publication['workspace'], safe='') + '/wms', params={

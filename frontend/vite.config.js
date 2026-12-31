@@ -33,6 +33,11 @@ export default defineConfig(({ mode }) => {
             });
           },
         },
+        // NEW: forward map tile requests to GeoServer
+        '/geoserver': {
+          target: 'http://localhost:8080',
+          changeOrigin: true,
+        },
       },
     },
   };

@@ -56,8 +56,21 @@ export const api = {
   }),
   replace: (id, data) => request(`/layers/${id}/replace/`, { method: 'POST', body: data }),
   remove: (id) => request(`/layers/${id}/`, { method: 'DELETE' }),
-  geojson: (id, bbox, signal) => request(`/layers/${id}/features/?bbox=${encodeURIComponent(bbox)}`, { signal }),
-  attributes: (id, page, pageSize = 25) => request(`/layers/${id}/attributes/?page=${page}&page_size=${pageSize}`),
+  geojson: (id, bbox, signal, filters = {}) => {
+    const params = new URLSearchParams({ bbox: String(bbox) });
+    if (filters.field) params.set('filter_field', filters.field);
+    (filters.values || []).forEach(value => params.append('filter_value', String(value)));
+    if (filters.matchField) params.set('match_field', filters.matchField);
+    if (filters.matchValue != null) params.set('match_value', String(filters.matchValue));
+    return request(`/layers/${id}/features/?${params.toString()}`, { signal });
+  },
+  attributes: (id, page, pageSize = 25, filters = {}) => {
+    const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
+    if (filters.field) params.set('filter_field', filters.field);
+    (filters.values || []).forEach(value => params.append('filter_value', String(value)));
+    if (filters.search) params.set('search', filters.search);
+    return request(`/layers/${id}/attributes/?${params.toString()}`);
+  },
 
   updateFeature: (layerId, featureId, patch) =>
     request(`/layers/${layerId}/features/${featureId}/update/`, {
@@ -65,6 +78,19 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
     }),
+
+  bulkUpdateFeatures: (layerId, values) => request(`/layers/${layerId}/bulk-update/`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(values),
+  }),
+
+  distinctLayerValues: (layerId, field, filters = {}) => {
+    const params = new URLSearchParams({ field });
+    if (filters.field) params.set('filter_field', filters.field);
+    (filters.values || []).forEach(value => params.append('filter_value', String(value)));
+    return request(`/layers/${layerId}/distinct-values/?${params.toString()}`);
+  },
 
   deleteFeature: (layerId, featureId) =>
     request(`/layers/${layerId}/features/${featureId}/delete/`, {

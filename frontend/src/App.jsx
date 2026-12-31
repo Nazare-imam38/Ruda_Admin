@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Layers3, UploadCloud, Map, Database, CheckCircle2, AlertCircle, Globe2,
-  Eye, EyeOff, ChevronRight, Crosshair, Table2, SlidersHorizontal,
+  Eye, EyeOff, ChevronRight, ChevronDown, Pencil, Trash2, Crosshair, Table2, SlidersHorizontal,
   RefreshCcw, FilePlus2, X, Search,
 } from 'lucide-react';
 import { api } from './api';
@@ -24,6 +24,8 @@ export default function App() {
   const previewBounds = useMemo(()=>draftPreview?.bbox?.join(',') || '',[draftPreview]);
   const [layers, setLayers] = useState([]);
   const [layerSearch, setLayerSearch] = useState('');
+  const [expandedLayerGroups, setExpandedLayerGroups] = useState(() => new Set());
+  const [openLayerActionsId, setOpenLayerActionsId] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
   const [activeTab, setActiveTab] = useState(new URLSearchParams(window.location.search).get('tab') === 'upload' ? 'upload' : 'layers');
   const [activePage, setActivePage] = useState('gis');
@@ -117,18 +119,58 @@ export default function App() {
             <label className="catalog-search"><Search size={16}/><input value={layerSearch} onChange={event => setLayerSearch(event.target.value)} placeholder="Search layers or groups" aria-label="Search layers or groups" />{layerSearch && <button type="button" aria-label="Clear layer search" onClick={() => setLayerSearch('')}><X size={15}/></button>}</label>
             {loading ? <p className="sidebar-empty">Connecting to database…</p> : layers.length === 0 ? (
               <div className="no-layers"><FilePlus2 size={30}/><strong>No layers imported yet</strong><p>Start with a sample vector or raster.</p><button className="button primary" onClick={() => setActiveTab('upload')}>Upload first layer</button></div>
-            ) : allGroups.length === 0 ? <div className="no-layers"><Search size={24}/><strong>No matching layers</strong><p>Try a different name or group.</p><button className="button secondary" onClick={() => setLayerSearch('')}>Clear search</button></div> : allGroups.map(([group, items]) => (
-              <div key={group} className="layer-group"><div className="layer-group-header"><Database size={14}/>{group}<span>{items.length}</span></div>
-                {items.map(layer => <div className={`layer-row ${selectedId === layer.id ? 'selected' : ''}`} key={layer.id}>
+            ) : allGroups.length === 0 ? <div className="no-layers"><Search size={24}/><strong>No matching layers</strong><p>Try a different name or group.</p><button className="button secondary" onClick={() => setLayerSearch('')}>Clear search</button></div> : allGroups.map(([group, items]) => {
+              const groupExpanded = expandedLayerGroups.has(group);
+              return <div key={group} className="layer-group">
+                <button type="button" className="layer-group-header w-full border-0 bg-transparent text-left" aria-expanded={groupExpanded} onClick={() => setExpandedLayerGroups(current => {
+                  const next = new Set(current);
+                  if (next.has(group)) next.delete(group);
+                  else next.add(group);
+                  return next;
+                })}>
+                  <Database size={14}/>{group}<span>{items.length}</span>
+                  {groupExpanded ? <ChevronDown size={15}/> : <ChevronRight size={15}/>}
+                </button>
+                {groupExpanded && items.map(layer => <div className={`layer-row ${selectedId === layer.id ? 'selected' : ''}`} key={layer.id}>
                   <button className="layer-visibility" aria-label={`${layer.is_visible ? 'Hide' : 'Show'} ${layer.name}`} title="Toggle visibility" onClick={() => toggle(layer)}>{layer.is_visible ? <Eye size={17}/> : <EyeOff size={17}/>}</button>
                   <button className="layer-select" onClick={() => { setSelectedId(layer.id); setSettingsOpen(true); }}>
                     <span className="layer-geometry-icon" style={{ color: layer.style?.color || '#2563eb' }}>{geometryIcon(layer.geometry_type)}</span>
                     <span className="layer-text"><strong>{layer.name}</strong><small>{layer.geometry_type==='Raster'?'WMS raster':`${(layer.feature_count ?? 0).toLocaleString()} features · ${layer.publication?.kind==='wfs'?'WFS':'PostGIS legacy'}`} </small></span>
                     <ChevronRight size={15}/>
                   </button>
+                  <button
+                    type="button"
+                    className="layer-actions-toggle"
+                    aria-label={`${openLayerActionsId === layer.id ? 'Close' : 'Open'} actions for ${layer.name}`}
+                    aria-haspopup="menu"
+                    aria-expanded={openLayerActionsId === layer.id}
+                    onClick={() => setOpenLayerActionsId(openLayerActionsId === layer.id ? null : layer.id)}
+                  >
+                    <ChevronDown size={16}/>
+                  </button>
+                  {openLayerActionsId === layer.id && <div className="layer-actions-menu" role="menu" aria-label={`${layer.name} actions`}>
+                    <button type="button" role="menuitem" onClick={() => {
+                      setSelectedId(layer.id);
+                      setSettingsOpen(true);
+                      setOpenLayerActionsId(null);
+                    }}>
+                      <Pencil size={15}/> Edit layer
+                    </button>
+                    <button type="button" role="menuitem" className="danger" onClick={async () => {
+                      setOpenLayerActionsId(null);
+                      if (!window.confirm(`Remove "${layer.name}" and its published data? This cannot be undone.`)) return;
+                      try {
+                        await handleDeleted(layer.id);
+                      } catch (error) {
+                        notify(error.message, 'error');
+                      }
+                    }}>
+                      <Trash2 size={15}/> Remove layer
+                    </button>
+                  </div>}
                 </div>)}
-              </div>
-            ))}
+              </div>;
+            })}
             {layers.length > 0 && <a className="metaverse-layer-link" href={selectedId ? `/gis-metaverse?layer=${encodeURIComponent(selectedId)}` : '/gis-metaverse'}><Globe2 size={16}/> View published layers in GIS Metaverse</a>}
             {layers.length > 0 && <button className="button dashed full add-another" onClick={() => setActiveTab('upload')}><FilePlus2 size={16}/> Add another dataset</button>}
           </div>

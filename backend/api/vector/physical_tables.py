@@ -174,12 +174,22 @@ def drop_layer_table(layer):
         cursor.execute(f'DROP TABLE IF EXISTS {full_table(layer.table_name)}')
 
 
-def get_geojson_rows(layer, bbox, limit):
+def get_geojson_rows(
+    layer, bbox, limit, filter_field=None, filter_values=None,
+    match_field=None, match_value=None,
+):
     params = []
-    where = ''
+    clauses = []
     if bbox:
-        where = ' WHERE geom && ST_MakeEnvelope(%s,%s,%s,%s,4326)'
+        clauses.append('geom && ST_MakeEnvelope(%s,%s,%s,%s,4326)')
         params.extend(bbox)
+    if filter_field and filter_values:
+        clauses.append(f'CAST({quote(layer.column_map[filter_field])} AS text) = ANY(%s)')
+        params.append([str(value) for value in filter_values])
+    if match_field and match_value is not None:
+        clauses.append(f'CAST({quote(layer.column_map[match_field])} AS text) = %s')
+        params.append(str(match_value))
+    where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
     cols = ', '.join(quote(layer.column_map[f]) for f in layer.field_names)
     with connection.cursor() as cursor:
         cursor.execute(f'SELECT COUNT(*) FROM {full_table(layer.table_name)}{where}', params)
@@ -198,18 +208,36 @@ def get_geojson_rows(layer, bbox, limit):
     return total, features
 
 
-def get_attribute_rows(layer, fields, start, page_size):
+def get_attribute_rows(
+    layer, fields, start, page_size, filter_field=None, filter_values=None,
+    search_term=None, search_fields=None,
+):
+    filter_values = list(filter_values or [])
+    clauses = []
+    params = []
+    if filter_field and filter_values:
+        clauses.append(f'CAST({quote(layer.column_map[filter_field])} AS text) = ANY(%s)')
+        params.append([str(value) for value in filter_values])
+    search_fields = [field for field in (search_fields or []) if field in layer.column_map]
+    if search_term and search_fields:
+        clauses.append('(' + ' OR '.join(
+            f'CAST({quote(layer.column_map[field])} AS text) ILIKE %s'
+            for field in search_fields
+        ) + ')')
+        params.extend([f'%{search_term}%'] * len(search_fields))
+    where_sql = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
+    params.extend([page_size, start])
     with connection.cursor() as cursor:
         if fields:
             cols = ', '.join(quote(layer.column_map[f]) for f in fields)
             cursor.execute(
                 f'SELECT gid, {cols} FROM {full_table(layer.table_name)} '
-                'ORDER BY source_index LIMIT %s OFFSET %s', [page_size, start],
+                f'{where_sql} ORDER BY source_index LIMIT %s OFFSET %s', params,
             )
         else:
             cursor.execute(
                 f'SELECT gid FROM {full_table(layer.table_name)} '
-                'ORDER BY source_index LIMIT %s OFFSET %s', [page_size, start],
+                f'{where_sql} ORDER BY source_index LIMIT %s OFFSET %s', params,
             )
         rows = cursor.fetchall()
     return [
@@ -217,3 +245,29 @@ def get_attribute_rows(layer, fields, start, page_size):
                           else row[i+1]) for i, field in enumerate(fields)}}
         for row in rows
     ]
+
+
+def count_attribute_rows(
+    layer, filter_field=None, filter_values=None,
+    search_term=None, search_fields=None,
+):
+    filter_values = list(filter_values or [])
+    clauses = []
+    params = []
+    if filter_field and filter_values:
+        clauses.append(f'CAST({quote(layer.column_map[filter_field])} AS text) = ANY(%s)')
+        params.append([str(value) for value in filter_values])
+    search_fields = [field for field in (search_fields or []) if field in layer.column_map]
+    if search_term and search_fields:
+        clauses.append('(' + ' OR '.join(
+            f'CAST({quote(layer.column_map[field])} AS text) ILIKE %s'
+            for field in search_fields
+        ) + ')')
+        params.extend([f'%{search_term}%'] * len(search_fields))
+    where_sql = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f'SELECT COUNT(*) FROM {full_table(layer.table_name)}{where_sql}',
+            params,
+        )
+        return cursor.fetchone()[0]

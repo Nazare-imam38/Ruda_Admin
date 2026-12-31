@@ -144,8 +144,8 @@ def publish(upload_id):
         if meta['raster']['driver'] != 'GTiff':
             raise ImportValidationError('GeoServer publication requires a prepared GeoTIFF.')
         layer = Layer(name=record['name'], project_id=details['project_id'],
-                      group=details['group'], is_visible=True,
-                      show_attributes=False, show_popup=False, show_labels=False)
+              group=details['group'], is_visible=False,
+              show_attributes=False, show_popup=False, show_labels=False)
         apply_settings(layer, record['configuration'])
         layer.show_attributes = layer.show_popup = layer.show_labels = False
         apply_metadata(layer, meta, record['filename'])

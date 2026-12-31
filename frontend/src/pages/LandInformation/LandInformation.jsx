@@ -31,6 +31,47 @@ function findNamedFeatures(geojson, name, kind) {
   });
 }
 
+function selectedAreaOutline(features) {
+  const edges = new Map();
+  const pointKey = point => point.map(value => Number(value).toFixed(7)).join(',');
+
+  function addRing(ring) {
+    for (let index = 0; index < ring.length - 1; index += 1) {
+      const start = ring[index];
+      const end = ring[index + 1];
+      const startKey = pointKey(start);
+      const endKey = pointKey(end);
+      const key = startKey < endKey
+        ? `${startKey}|${endKey}`
+        : `${endKey}|${startKey}`;
+      const edge = edges.get(key);
+      if (edge) edge.count += 1;
+      else edges.set(key, { count: 1, coordinates: [start, end] });
+    }
+  }
+
+  function addPolygon(coordinates) {
+    coordinates.forEach(addRing);
+  }
+
+  features.forEach(feature => {
+    const geometry = feature.geometry;
+    if (geometry?.type === 'Polygon') addPolygon(geometry.coordinates);
+    if (geometry?.type === 'MultiPolygon') geometry.coordinates.forEach(addPolygon);
+  });
+
+  const boundaryEdges = [...edges.values()]
+    .filter(edge => edge.count === 1)
+    .map(edge => edge.coordinates);
+  if (!boundaryEdges.length) return features;
+
+  return [{
+    type: 'Feature',
+    properties: {},
+    geometry: { type: 'MultiLineString', coordinates: boundaryEdges },
+  }];
+}
+
 function findParcelFeatures(geojson, field, value, relatedField, relatedValues = []) {
   const expectedValue = value == null
     ? null
@@ -82,6 +123,25 @@ function calculateBounds(feature) {
     Math.max(...longitudes),
     Math.max(...latitudes),
   ];
+}
+
+function combineBounds(bounds) {
+  const validBounds = bounds.filter(Boolean);
+  if (!validBounds.length) return null;
+  return [
+    Math.min(...validBounds.map(bound => bound[0])),
+    Math.min(...validBounds.map(bound => bound[1])),
+    Math.max(...validBounds.map(bound => bound[2])),
+    Math.max(...validBounds.map(bound => bound[3])),
+  ];
+}
+
+function selectedBoundaryBounds(layers, names, kind) {
+  return combineBounds(layers.flatMap(layer =>
+    names.flatMap(name =>
+      findNamedFeatures(layer.preview_geojson, name, kind).map(calculateBounds)
+    )
+  ));
 }
 
 function calculateArea(feature) {
@@ -190,6 +250,34 @@ function loadBoundaryData(layer) {
   return request;
 }
 
+function loadSelectedMauzaBoundaryData(layer, names, bbox = layer.bbox) {
+  const fields = layer.field_names || [];
+  const configured = layer.land_information?.name_field || layer.label_field;
+  const field = fields.includes(configured)
+    ? configured
+    : fields.find(item => item.trim().toLowerCase() === 'mauza') ||
+      fields.find(item => item.toLowerCase().includes('mauza')) ||
+      fields.find(item => item.trim().toLowerCase() === 'name');
+  if (!field) return api.geojson(layer.id, parseLayerBounds(bbox).join(','));
+  const normalizedBbox = parseLayerBounds(bbox).join(',');
+  const cacheKey = `selected:${layer.id}:${layer.version ?? ''}:${layer.updated_at ?? ''}:${field}:${names.map(name => name.toLowerCase()).sort().join('|')}:${normalizedBbox}`;
+  const cached = boundaryDataCache.get(cacheKey);
+  if (cached) return cached;
+  const request = api.geojson(
+    layer.id,
+    normalizedBbox,
+    undefined,
+    { field, values: names },
+  );
+  boundaryDataCache.set(cacheKey, request);
+  request.catch(() => {
+    if (boundaryDataCache.get(cacheKey) === request) {
+      boundaryDataCache.delete(cacheKey);
+    }
+  });
+  return request;
+}
+
 export default function LandInformation() {
   const [layers, setLayers] = useState([]);
   const [selectedDistricts, setSelectedDistricts] = useState([]);
@@ -258,13 +346,25 @@ export default function LandInformation() {
           String(properties[source.relatedField]) ===
             String(hitProperties[source.relatedField]));
     });
-    setMapSelectedParcelFeature(createParcelPanelFeature(fullFeature || hit, {
+    const selectedFeature = fullFeature || hit;
+    const panelFeature = createParcelPanelFeature(selectedFeature, {
       value: parcelValue,
       source,
       selectedMauzas,
       verificationStatus,
       viewBy: 'khasra',
-    }));
+    });
+    setMapSelectedParcelFeature(panelFeature);
+    const bounds = calculateBounds(selectedFeature);
+    if (bounds) {
+      setZoomTarget({
+        bbox: bounds,
+        padding: 64,
+        maxZoom: 19,
+        duration: 350,
+        token: Date.now(),
+      });
+    }
     setParcelPanelOpen(true);
     setFeaturePopupDismissSignal(signal => signal + 1);
     return true;
@@ -412,7 +512,7 @@ export default function LandInformation() {
           current.map(item => {
             if (!districtLayerIds.has(item.id)) return item;
             const original = originalBoundaryLayers.current.get(item.id);
-            const features = featuresByLayer.get(item.id);
+            const features = selectedAreaOutline(featuresByLayer.get(item.id));
             return {
               ...item,
               style: {
@@ -584,9 +684,19 @@ export default function LandInformation() {
     async function showSelectedMauzas() {
       try {
         setError('');
+        const tehsilLayers = layers.filter(layer => /tehsil/i.test(layer.name));
+        const tehsilBbox = selectedBoundaryBounds(
+          tehsilLayers,
+          selectedTehsils,
+          'tehsil',
+        );
         const layerData = await Promise.all(mauzaLayers.map(async layer => ({
           layer,
-          geojson: await loadBoundaryData(layer),
+          geojson: await loadSelectedMauzaBoundaryData(
+            layer,
+            selectedMauzas,
+            '-180,-90,180,90',
+          ),
         })));
         if (!active) return;
 
@@ -617,10 +727,7 @@ export default function LandInformation() {
         }
 
         const bbox = [
-          Math.min(...featureBounds.map(bound => bound[0])),
-          Math.min(...featureBounds.map(bound => bound[1])),
-          Math.max(...featureBounds.map(bound => bound[2])),
-          Math.max(...featureBounds.map(bound => bound[3])),
+          ...combineBounds(featureBounds),
         ];
         setLayers(current =>
           current.map(item => {
@@ -658,94 +765,37 @@ export default function LandInformation() {
     };
   }, [selectedMauzas, selectedTehsils.length, layers.length]);
 
-  useEffect(() => {
-    let active = true;
+    useEffect(() => {
     setMauzaParcelOverlay(null);
+    if (!selectedMauzas.length || !mauzaParcelSources.length) return undefined;
 
-    if (!selectedMauzas.length || !mauzaParcelSources.length) {
-      return undefined;
-    }
+    const controller = new AbortController();
 
-    async function showMauzaParcels() {
+    async function loadMauzaKhasras() {
       try {
-        const mauzaLayers = layers.filter(layer => /mauza/i.test(layer.name));
-        if (!mauzaLayers.length) {
-          throw new Error('Mauza GIS layer was not found.');
-        }
+        const overlay = new Map();
+        await Promise.all(mauzaParcelSources.map(async source => {
+          const layer = layers.find(item => String(item.id) === String(source.layerId));
+          if (!layer || !source.relatedField || !source.relatedValues?.length) return;
 
-        const parcelLayers = mauzaParcelSources.map(source => {
-          const layer = layers.find(item =>
-            String(item.id) === String(source.layerId)
-          );
-          if (!layer) {
-            throw new Error('The selected parcel boundary layer is no longer available.');
-          }
-          return { layer, source };
-        }).filter(({ layer }) => matchesVerificationStatus(layer, verificationStatus));
-        if (!parcelLayers.length) return;
-
-        const mauzaData = await Promise.all(mauzaLayers.map(loadBoundaryData));
-        if (!active) return;
-
-        const mauzaFeatures = mauzaData.flatMap(geojson =>
-          selectedMauzas.flatMap(name =>
-            findNamedFeatures(geojson, name, 'mauza')
-          )
-        );
-        const mauzaBounds = mauzaFeatures.map(calculateBounds).filter(Boolean);
-        if (!mauzaBounds.length) {
-          throw new Error('Could not locate the selected Mauza boundary.');
-        }
-
-        const bbox = [
-          Math.min(...mauzaBounds.map(bound => bound[0])),
-          Math.min(...mauzaBounds.map(bound => bound[1])),
-          Math.max(...mauzaBounds.map(bound => bound[2])),
-          Math.max(...mauzaBounds.map(bound => bound[3])),
-        ];
-        const layerFeatures = await Promise.all(parcelLayers.map(async ({ layer, source }) => {
-          const geojson = await api.geojson(layer.id, bbox.join(','));
-          if (geojson.meta?.truncated) {
-            throw new Error(
-              `The ${layer.name} query exceeded the map feature limit. Narrow the Mauza selection.`
-            );
-          }
-          return [
+          const geojson = await api.geojson(
             layer.id,
-            findParcelFeatures(
-              geojson,
-              source.field,
-              null,
-              source.relatedField,
-              source.relatedValues
-            ),
-          ];
+            '-180,-90,180,90',
+            controller.signal,
+            { field: source.relatedField, values: source.relatedValues },
+          );
+          if (geojson.features?.length) overlay.set(layer.id, geojson.features);
         }));
-        if (!active) return;
-
-        const featuresByLayer = new Map(
-          layerFeatures.filter(([, features]) => features.length)
-        );
-        if (!featuresByLayer.size) {
-          throw new Error('No parcel boundaries were found in the selected Mauza.');
-        }
-        setMauzaParcelOverlay(featuresByLayer);
+        if (!controller.signal.aborted) setMauzaParcelOverlay(overlay);
       } catch (err) {
-        if (active) setError(err.message);
+        if (err.name !== 'AbortError') setError(`Could not load khasras: ${err.message}`);
       }
     }
 
-    showMauzaParcels();
-    return () => {
-      active = false;
-    };
-  }, [
-    selectedMauzas,
-    mauzaParcelSources,
-    verificationStatus,
-    layers.length,
-  ]);
-
+    loadMauzaKhasras();
+    return () => controller.abort();
+  }, [mauzaParcelSources, selectedMauzas, layers.length]);
+  
   useEffect(() => {
     if (!selectedParcel) {
       setParcelOverlay(null);
@@ -758,33 +808,6 @@ export default function LandInformation() {
       try {
         setParcelOverlay(null);
         setError('');
-        const mauzaLayers = layers.filter(layer => /mauza/i.test(layer.name));
-        if (!mauzaLayers.length) {
-          throw new Error('Mauza GIS layer was not found.');
-        }
-
-        const mauzaData = await Promise.all(mauzaLayers.map(async layer => ({
-          layer,
-          geojson: await loadBoundaryData(layer),
-        })));
-        if (!active) return;
-
-        const selectedMauzaFeatures = mauzaData.flatMap(({ geojson }) =>
-          selectedMauzas.flatMap(name => findNamedFeatures(geojson, name, 'mauza'))
-        );
-        const mauzaBounds = selectedMauzaFeatures
-          .map(calculateBounds)
-          .filter(Boolean);
-        if (!mauzaBounds.length) {
-          throw new Error('Could not locate the selected Mauza boundary.');
-        }
-
-        const mauzaBbox = [
-          Math.min(...mauzaBounds.map(bound => bound[0])),
-          Math.min(...mauzaBounds.map(bound => bound[1])),
-          Math.max(...mauzaBounds.map(bound => bound[2])),
-          Math.max(...mauzaBounds.map(bound => bound[3])),
-        ];
         const sourceLayers = selectedParcel.sources.map(source => {
           const layer = layers.find(item =>
             String(item.id) === String(source.layerId)
@@ -801,7 +824,17 @@ export default function LandInformation() {
         });
         const parcelData = await Promise.all(sourceLayers.map(async source => ({
           ...source,
-          geojson: await api.geojson(source.layer.id, mauzaBbox.join(',')),
+          geojson: await api.geojson(
+            source.layer.id,
+            '',
+            undefined,
+            {
+              field: source.relatedField,
+              values: source.relatedValues,
+              matchField: source.field,
+              matchValue: selectedParcel.value,
+            },
+          ),
         })));
         if (!active) return;
 
@@ -844,13 +877,10 @@ export default function LandInformation() {
         });
         setZoomTarget({
           bbox: [
-            Math.min(...parcelBounds.map(bound => bound[0])),
-            Math.min(...parcelBounds.map(bound => bound[1])),
-            Math.max(...parcelBounds.map(bound => bound[2])),
-            Math.max(...parcelBounds.map(bound => bound[3])),
+            ...combineBounds(parcelBounds),
           ],
           padding: 36,
-          maxZoom: 17,
+          maxZoom: 19,
           duration: 250,
           token: Date.now(),
         });
@@ -937,9 +967,9 @@ export default function LandInformation() {
           is_visible: true,
           show_labels: Boolean(parcelSource?.field),
           label_field: parcelSource?.field || layer.label_field,
-          label_min_zoom: 14,
+          label_min_zoom: selectedParcel ? 10 : 14,
           label_size: 12,
-          label_allow_overlap: false,
+          label_allow_overlap: Boolean(selectedParcel),
           land_information: {
             ...layer.land_information,
             boundary_color: selectedParcel

@@ -1,6 +1,7 @@
 
 import math
 import re
+from decimal import Decimal, InvalidOperation
 
 from rest_framework.response import Response
 
@@ -11,11 +12,30 @@ from api.importer import (
 )
 
 
-MAX_MAP_FEATURES = 10000
+MAX_MAP_FEATURES = 50000
 
 
 def error(message, status=400):
     return Response({"error": str(message)}, status=status)
+
+
+def cql_literal(layer, field_name, value):
+    schema = next(
+        (item for item in layer.field_schema if item.get("name") == field_name),
+        {},
+    )
+    field_type = str(schema.get("type", "")).upper()
+    if field_type in ("N", "F"):
+        try:
+            number = Decimal(str(value))
+        except (InvalidOperation, ValueError) as exc:
+            raise ValueError(f"Invalid numeric filter value for {field_name}.") from exc
+        if not number.is_finite():
+            raise ValueError(f"Invalid numeric filter value for {field_name}.")
+        return format(number, "f")
+    if field_type == "L":
+        return "TRUE" if str(value).strip().lower() in ("true", "t", "yes", "y", "1") else "FALSE"
+    return "'" + str(value).replace("'", "''") + "'"
 
 
 def read_zip(request):
@@ -375,6 +395,8 @@ def apply_settings(layer, data):
             "line_width",
             "point_radius",
             "raster_opacity",
+            "render_mode",
+            "categorized",
         }
 
         if set(style) - allowed:
@@ -383,6 +405,16 @@ def apply_settings(layer, data):
             )
 
         new_style = dict(layer.style)
+
+        if "render_mode" in style:
+            mode = style["render_mode"]
+            if not isinstance(mode, str) or mode not in ("single", "categorized", "outline", "none"):
+                raise ImportValidationError("Invalid vector display method.")
+            if layer.geometry_type == "Raster" and mode != "single":
+                raise ImportValidationError("Raster layers cannot use vector rendering modes.")
+            if mode == "outline" and layer.geometry_type != "Polygon":
+                raise ImportValidationError("Outline-only is available for polygon layers.")
+            new_style["render_mode"] = mode
 
         if "color" in style:
             if (
@@ -413,6 +445,48 @@ def apply_settings(layer, data):
                     )
 
                 new_style[key] = val
+
+        if "categorized" in style:
+            categorized = style["categorized"]
+            if categorized is None:
+                new_style.pop("categorized", None)
+            else:
+                if layer.geometry_type == "Raster":
+                    raise ImportValidationError(
+                        "Categorized symbology is available for vector layers only."
+                    )
+                if not isinstance(categorized, dict) or set(categorized) != {
+                    "field", "categories", "default_color"
+                }:
+                    raise ImportValidationError(
+                        "Categorized symbology requires field, categories and default_color."
+                    )
+                field = categorized["field"]
+                if not isinstance(field, str) or field not in layer.field_names:
+                    raise ImportValidationError(
+                        "Choose a symbology field from the uploaded attributes."
+                    )
+                fallback = categorized["default_color"]
+                if not isinstance(fallback, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", fallback):
+                    raise ImportValidationError("Default category color must be a six-digit hex value.")
+                categories = categorized["categories"]
+                if not isinstance(categories, list) or not 1 <= len(categories) <= 100:
+                    raise ImportValidationError("Choose between 1 and 100 category values.")
+                seen = set()
+                for entry in categories:
+                    if not isinstance(entry, dict) or set(entry) != {"value", "color"}:
+                        raise ImportValidationError("Each category requires value and color.")
+                    value, color = entry["value"], entry["color"]
+                    if not isinstance(value, str) or len(value) > 255 or value in seen:
+                        raise ImportValidationError("Category values must be unique text up to 255 characters.")
+                    if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+                        raise ImportValidationError("Each category color must be a six-digit hex value.")
+                    seen.add(value)
+                new_style["categorized"] = {
+                    "field": field,
+                    "default_color": fallback,
+                    "categories": [{"value": e["value"], "color": e["color"]} for e in categories],
+                }
 
         layer.style = new_style
 

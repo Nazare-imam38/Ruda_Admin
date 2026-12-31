@@ -82,7 +82,11 @@ function boundaryColor(item, verificationStatus) {
         ? '#1d4ed8'
         : item.style?.color || '#2563eb');
 }
-
+const usesWms = item => item.name.toLowerCase() === 'mauza' && !item.preview_geojson;
+function mauzaTileUrl(item) {
+  const env = `color:${item.style?.color || '#2563eb'};opacity:${item.style?.fill_opacity ?? 0.3}`;
+  return `${window.location.origin}/geoserver/gis_lab/wms?service=WMS&version=1.1.1&request=GetMap&layers=gis_lab:mauza&styles=&format=image/png&transparent=true&srs=EPSG:3857&width=256&height=256&env=${encodeURIComponent(env)}&bbox={bbox-epsg-3857}`;
+}
 function addLayer(map, item, verificationStatus) {
   const source = sourceId(item.id);
   const color = boundaryColor(item, verificationStatus);
@@ -94,6 +98,13 @@ function addLayer(map, item, verificationStatus) {
     map.addLayer({id:`raster-${item.id}`,type:'raster',source,paint:{'raster-opacity':(item.style?.raster_opacity??1)*layerOpacity}});
     return;
   }
+  if (usesWms(item)) {
+    map.addSource(source, { type: 'raster', tileSize: 256, tiles: [mauzaTileUrl(item)] });
+    map.addLayer({ id: `raster-${item.id}`, type: 'raster', source, paint: { 'raster-opacity': layerOpacity } });
+    return;
+  }
+    map.addLayer({ id: `raster-${item.id}`, type: 'raster', source, paint: { 'raster-opacity': 0.6 } });
+    
   map.addSource(source, { type: 'geojson', data: item.preview_geojson || { type: 'FeatureCollection', features: [] } });
   if (item.geometry_type === 'Polygon') {
     map.addLayer({
@@ -584,7 +595,13 @@ export default function MapPanel({
       const color = boundaryColor(item, verificationStatus);
       const layerOpacity = item.style?.layer_opacity ?? 1;
       const ids = drawIds(item.id);
-
+      if (usesWms(item)) {
+        map.getSource(sourceId(item.id))?.setTiles([mauzaTileUrl(item)]);
+        if (map.getLayer(`raster-${item.id}`)) {
+          map.setPaintProperty(`raster-${item.id}`, 'raster-opacity', layerOpacity);
+        }
+        continue;
+      }
       if (item.geometry_type === 'Raster') {
         const rasterId = `raster-${item.id}`;
         if (map.getLayer(rasterId)) {
@@ -651,7 +668,7 @@ export default function MapPanel({
   useEffect(() => {
     const map = mapRef.current;
     if (!ready || !map) return undefined;
-    const visible = visibleLayers.filter(item => item.geometry_type !== 'Raster' && !item.preview_geojson);
+    const visible = visibleLayers.filter(item => item.geometry_type !== 'Raster' && !item.preview_geojson && !usesWms(item));
     if (visible.length === 0) { setWarnings([]); return undefined; }
     const bounds = map.getBounds();
     const bbox = [
@@ -661,6 +678,11 @@ export default function MapPanel({
     const controller = new AbortController();
     Promise.all(visible.map(async item => {
       try {
+        const isBoundary = /district|tehsil|mauza/i.test(item.name);
+        if (showLandControls && !isBoundary && item.geometry_type === 'Polygon' && map.getZoom() < 14) {
+          map.getSource(sourceId(item.id))?.setData({ type: 'FeatureCollection', features: [] });
+          return null;
+        }
         const geojson = await api.geojson(item.id, bbox, controller.signal);
         if (controller.signal.aborted) return null;
         const source = map.getSource(sourceId(item.id));

@@ -24,8 +24,20 @@ export default function AttributeTable({ layer, layers = [], onClose }) {
   const [toast, setToast] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [searchRows, setSearchRows] = useState(null);
+  const [searchCount, setSearchCount] = useState(0);
+  const [searchTotalPages, setSearchTotalPages] = useState(0);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [bulkMatchField, setBulkMatchField] = useState('');
+  const [bulkMatchValue, setBulkMatchValue] = useState('');
+  const [bulkUpdateField, setBulkUpdateField] = useState('');
+  const [bulkUpdateValue, setBulkUpdateValue] = useState('');
+  const [bulkMatched, setBulkMatched] = useState(null);
+  const [bulkAction, setBulkAction] = useState('');
+  const [bulkError, setBulkError] = useState('');
+  const [bulkMatchOptions, setBulkMatchOptions] = useState([]);
+  const [bulkValuesLoading, setBulkValuesLoading] = useState(false);
 
   const relationship = layer.relationship || {};
 
@@ -53,6 +65,8 @@ export default function AttributeTable({ layer, layers = [], onClose }) {
   useEffect(() => {
     let active = true;
 
+    if (searchTerm.trim()) return () => { active = false; };
+
     setError('');
     setData(null);
 
@@ -67,12 +81,14 @@ export default function AttributeTable({ layer, layers = [], onClose }) {
     return () => {
       active = false;
     };
-  }, [layer.id, layer.version, layer.updated_at, page, refreshKey]);
+  }, [layer.id, layer.version, layer.updated_at, page, refreshKey, searchTerm]);
 
   useEffect(() => {
     const query = searchTerm.trim().toLocaleLowerCase();
     if (!query) {
       setSearchRows(null);
+      setSearchCount(0);
+      setSearchTotalPages(0);
       setSearching(false);
       setSearchError('');
       return undefined;
@@ -80,25 +96,18 @@ export default function AttributeTable({ layer, layers = [], onClose }) {
 
     let active = true;
     setSearchRows(null);
+    setSearchCount(0);
+    setSearchTotalPages(0);
     setSearching(true);
     setSearchError('');
 
     const timeout = setTimeout(async () => {
       try {
-        const firstPage = await api.attributes(layer.id, 1, 100);
-        const rows = [...(firstPage.rows || [])];
-
-        for (let nextPage = 2; nextPage <= (firstPage.total_pages || 1); nextPage += 1) {
-          const result = await api.attributes(layer.id, nextPage, 100);
-          rows.push(...(result.rows || []));
-        }
-
+        const result = await api.attributes(layer.id, page, 25, { search: query });
         if (active) {
-          setSearchRows(rows.filter(row =>
-            firstPage.fields.some(field =>
-              String(row[field] ?? '').toLocaleLowerCase().includes(query)
-            )
-          ));
+          setSearchRows(result.rows || []);
+          setSearchCount(result.count || 0);
+          setSearchTotalPages(result.total_pages || 0);
         }
       } catch (e) {
         if (active) setSearchError(e.message);
@@ -111,17 +120,17 @@ export default function AttributeTable({ layer, layers = [], onClose }) {
       active = false;
       clearTimeout(timeout);
     };
-  }, [layer.id, layer.version, layer.updated_at, refreshKey, searchTerm]);
+  }, [layer.id, layer.version, layer.updated_at, refreshKey, searchTerm, page]);
 
   const isSearching = Boolean(searchTerm.trim());
   const pageSize = data?.page_size || 25;
   const totalPages = isSearching
     ? searchRows
-      ? Math.max(1, Math.ceil(searchRows.length / pageSize))
+      ? searchTotalPages
       : null
     : data?.total_pages;
   const rowsToRender = isSearching && searchRows
-    ? searchRows.slice((page - 1) * pageSize, page * pageSize)
+    ? searchRows
     : data?.rows || [];
 
   useEffect(() => {
@@ -129,6 +138,27 @@ export default function AttributeTable({ layer, layers = [], onClose }) {
       setPage(totalPages);
     }
   }, [isSearching, page, searchRows, totalPages]);
+
+  useEffect(() => {
+    if (!bulkEditOpen || !bulkMatchField) return undefined;
+    let active = true;
+    setBulkValuesLoading(true);
+    setBulkMatchOptions([]);
+    setBulkMatchValue('');
+    setBulkMatched(null);
+    setBulkError('');
+    api.distinctLayerValues(layer.id, bulkMatchField)
+      .then(result => {
+        if (active) setBulkMatchOptions(result.values || []);
+      })
+      .catch(error => {
+        if (active) setBulkError(error.message);
+      })
+      .finally(() => {
+        if (active) setBulkValuesLoading(false);
+      });
+    return () => { active = false; };
+  }, [bulkEditOpen, bulkMatchField, layer.id]);
 
   function startEditing(row) {
     setEditingId(row.id);
@@ -208,6 +238,58 @@ export default function AttributeTable({ layer, layers = [], onClose }) {
     }
   }
 
+  async function previewBulkUpdate() {
+    if (!bulkMatchField || !bulkUpdateField || !bulkMatchValue.trim()) {
+      setBulkError('Choose both columns and enter the value to match.');
+      return;
+    }
+    try {
+      setBulkAction('checking');
+      setBulkError('');
+      setError('');
+      const result = await api.bulkUpdateFeatures(layer.id, {
+        match_field: bulkMatchField,
+        match_value: bulkMatchValue,
+        update_field: bulkUpdateField,
+        update_value: bulkUpdateValue,
+        preview: true,
+      });
+      setBulkMatched(result.matched);
+    } catch (e) {
+      setBulkError(e.message);
+    } finally {
+      setBulkAction('');
+    }
+  }
+
+  async function applyBulkUpdate() {
+    if (!bulkMatched) return;
+    const confirmed = window.confirm(
+      `Change ${bulkUpdateField} for ${bulkMatched.toLocaleString()} records where ${bulkMatchField} equals "${bulkMatchValue}"?`,
+    );
+    if (!confirmed) return;
+
+    try {
+      setBulkAction('updating');
+      setBulkError('');
+      setError('');
+      const result = await api.bulkUpdateFeatures(layer.id, {
+        match_field: bulkMatchField,
+        match_value: bulkMatchValue,
+        update_field: bulkUpdateField,
+        update_value: bulkUpdateValue,
+      });
+      setToast({ type: 'success', message: `Updated ${result.updated.toLocaleString()} records.` });
+      setBulkEditOpen(false);
+      setBulkMatched(null);
+      setRefreshKey(value => value + 1);
+    } catch (e) {
+      setBulkError(e.message);
+    } finally {
+      setBulkAction('');
+    }
+  }
+
   const linkedFieldVisible =
     hasRelationship && data?.fields?.includes(childField);
 
@@ -238,7 +320,7 @@ export default function AttributeTable({ layer, layers = [], onClose }) {
             {isSearching
               ? searching || !searchRows
                 ? 'Searching...'
-                : `${(searchRows?.length || 0).toLocaleString()} matches`
+                : `${searchCount.toLocaleString()} matches`
               : `${(data?.count ?? layer.feature_count).toLocaleString()} features`}
           </span>
         </div>
@@ -256,6 +338,23 @@ export default function AttributeTable({ layer, layers = [], onClose }) {
             aria-label="Search all attribute columns"
           />
         </label>
+
+        <button
+          type="button"
+          className="bulk-edit-button"
+          disabled={!data || data.disabled || !data.fields.length}
+          onClick={() => {
+            setBulkMatchField(data?.fields.includes('Tehsil') ? 'Tehsil' : data?.fields[0] || '');
+            setBulkUpdateField(data?.fields.includes('Tehsil_ID') ? 'Tehsil_ID' : data?.fields[0] || '');
+            setBulkMatchValue('');
+            setBulkUpdateValue('');
+            setBulkMatched(null);
+            setBulkError('');
+            setBulkEditOpen(true);
+          }}
+        >
+          <Pencil size={14}/> Bulk edit
+        </button>
 
         <div className="attrs-pager">
           <button
@@ -285,6 +384,51 @@ export default function AttributeTable({ layer, layers = [], onClose }) {
           </button>
         </div>
       </div>
+
+      {bulkEditOpen && data && (
+        <div className="bulk-edit-backdrop" role="presentation">
+          <section className="bulk-edit-dialog" role="dialog" aria-modal="true" aria-labelledby="bulk-edit-title">
+            <div className="bulk-edit-heading">
+              <div>
+                <h2 id="bulk-edit-title">Update matching records</h2>
+                <p>For example: where Tehsil is Ferozewala, set Tehsil_ID to the new ID.</p>
+                <p>Matching uses the exact selected value. Review the match count before confirming.</p>
+              </div>
+              <button type="button" aria-label="Close bulk edit" onClick={() => setBulkEditOpen(false)}><X size={18}/></button>
+            </div>
+            <label>
+              Match column
+              <select value={bulkMatchField} onChange={event => { setBulkMatchField(event.target.value); setBulkMatched(null); }}>
+                {data.fields.map(field => <option key={field} value={field}>{field}</option>)}
+              </select>
+            </label>
+            <label>
+              Match value
+              <select value={bulkMatchValue} disabled={bulkValuesLoading} onChange={event => { setBulkMatchValue(event.target.value); setBulkMatched(null); }}>
+                <option value="">{bulkValuesLoading ? 'Loading values...' : 'Select a value'}</option>
+                {bulkMatchOptions.map(value => <option key={value} value={value}>{value}</option>)}
+              </select>
+            </label>
+            <label>
+              Column to change
+              <select value={bulkUpdateField} onChange={event => { setBulkUpdateField(event.target.value); setBulkMatched(null); }}>
+                {data.fields.map(field => <option key={field} value={field}>{field}</option>)}
+              </select>
+            </label>
+            <label>
+              New value
+              <input value={bulkUpdateValue} onChange={event => { setBulkUpdateValue(event.target.value); setBulkMatched(null); }} placeholder="New ID" />
+            </label>
+            {bulkMatched !== null && <p className="bulk-edit-match-count">{bulkMatched.toLocaleString()} records match this condition.</p>}
+            {bulkError && <p className="bulk-edit-error" role="alert">{bulkError}</p>}
+            <div className="bulk-edit-actions">
+              <button type="button" className="secondary" disabled={Boolean(bulkAction)} onClick={() => setBulkEditOpen(false)}>Cancel</button>
+              <button type="button" disabled={Boolean(bulkAction) || bulkValuesLoading} onClick={previewBulkUpdate}>{bulkAction === 'checking' ? 'Checking...' : 'Check matching records'}</button>
+              <button type="button" className="primary" disabled={Boolean(bulkAction) || !bulkMatched} onClick={applyBulkUpdate}>{bulkAction === 'updating' ? 'Updating...' : 'Confirm update'}</button>
+            </div>
+          </section>
+        </div>
+      )}
 
       {/* Relationship information */}
       {hasRelationship && (
@@ -329,7 +473,7 @@ export default function AttributeTable({ layer, layers = [], onClose }) {
       {error || searchError ? (
         <div className="panel-error">{error || searchError}</div>
       ) : isSearching && (searching || !searchRows) ? (
-        <div className="panel-loading">Searching all records...</div>
+        <div className="panel-loading">Searching records...</div>
       ) : !data ? (
         <div className="panel-loading">Loading records…</div>
       ) : data.disabled ? (

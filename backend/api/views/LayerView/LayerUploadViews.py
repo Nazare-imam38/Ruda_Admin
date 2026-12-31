@@ -82,6 +82,14 @@ def upload_layer(request):
             configure=lambda item: apply_settings(item, config),
             raster_config=raster_config,
         )
+         # NEW: every newly uploaded layer starts hidden
+        layer.is_visible = False
+        layer.save(update_fields=["is_visible", "updated_at"])
+
+        return Response(
+            LayerSerializer(layer).data,
+            status=201,
+        )
 
         return Response(
             LayerSerializer(layer).data,

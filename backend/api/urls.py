@@ -36,6 +36,8 @@ urlpatterns = [
     path("layers/<uuid:layer_id>/replace/", ReplaceView.as_view(), name="layer-replace"),
     path("layers/<uuid:layer_id>/features/", FeaturesView.as_view(), name="features"),
     path("layers/<uuid:layer_id>/attributes/", AttributesView.as_view(), name="attributes"),
+    path("layers/<uuid:layer_id>/bulk-update/", FeatureBulkUpdateView.as_view(), name="bulk-update-features"),
+    path("layers/<uuid:layer_id>/distinct-values/", FeatureDistinctValuesView.as_view(), name="distinct-layer-values"),
 
     path(
         "layers/<uuid:layer_id>/features/<int:feature_id>/update/",
